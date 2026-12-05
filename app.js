@@ -209,7 +209,7 @@ $("#btnBack").onclick = () => location.replace("#" + parentRoute());
 $("#btnMore").onclick = () => go("/menu");
 // Bundmenu: et tryk på den aktive fane går til toppen af fanen
 document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.onclick = () => { const t = b.dataset.tab; if (("#" + t) === location.hash || (t === "/" && !location.hash.slice(2))) { window.scrollTo({ top: 0, behavior: "smooth" }); return; } location.replace("#" + t); });
-const tabOf = (p) => p[0] === "opgaver" ? "/opgaver" : p[0] === "ekstra" ? "/ekstra" : p[0] === "materialer" ? "/materialer" : ["menu", "rapport", "dalux", "ov"].includes(p[0]) ? "/menu" : "/";
+const tabOf = (p) => p[0] === "timer" ? "/timer" : p[0] === "opgaver" ? "/opgaver" : p[0] === "ekstra" ? "/ekstra" : p[0] === "materialer" ? "/materialer" : ["menu", "rapport", "dalux", "ov"].includes(p[0]) ? "/menu" : "/";
 function markTab(p) { const t = tabOf(p); document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); $("#btnMore").classList.toggle("on", t === "/menu"); }
 async function tabDots() {
   const st = await metaGet("materials", {}), me = personId(MY_NAME || "");
@@ -249,6 +249,7 @@ async function render() {
     if (p[0] === "terraen") return viewSite(m);
     if (p[0] === "el") return viewEl(m, p);
     if (p[0] === "dalux") return viewDalux(m);
+    if (p[0] === "timer") return viewHours(m, p[1] ? decodeURIComponent(p[1]) : null);
     if (p[0] === "ekstra") return p[1] === "oversigt" ? viewExtraOverview(m) : p[1] ? viewExtra(m, p[1]) : viewExtras(m);
     if (p[0] === "opgaver") return p[1] === "t" && p[2] ? viewTask(m, p[2]) : p[1] === "indsaet" ? viewTaskPaste(m) : p[1] ? viewTaskList(m, p[1]) : viewTasks(m);
     return viewHome(m);
@@ -1188,10 +1189,12 @@ async function viewOpgang(m, opgId) {
   let h = `<div class="btnrow"><button class="btn small" data-go="/ov/${encodeURIComponent(opgId)}">Overblik</button>
     <button class="btn small" data-draw="${ovImg(o.b)}" data-dtitle="Oversigtsplan ${o.b}">Oversigtsplan</button></div><div class="snit">`;
   for (const f of [...o.floors].reverse()) {
+    const pl = plansFor(opgId, f);
     const all = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f), us = all.filter((u) => u.real), fael = all.filter((u) => !u.real);
     const label = (u) => { const n = unitName(u); return n.length <= 3 ? "Bolig" : n; };
+    // Etager uden boliger, uden tegning og uden registreringer (fx kælder i K1/K3) vises ikke
+    if (!us.length && !pl.length && !fael.some((u) => regsOf(u.id).length) && !(f === "Tag" && TAG[opgId])) continue;
     const faelBtn = fael.map((u) => { const s = stats(regsOf(u.id)); return `<button class="eplan efael" data-go="/u/${encodeURIComponent(u.id)}"><span>Trappe</span>${s.dev ? `<span class="bafv">${s.dev}</span>` : ""}</button>`; }).join("");
-    const pl = plansFor(opgId, f);
     const cols = Math.min(Math.max(us.length, 1), 3);
     h += `<section class="etage"><div class="ehead">
         <button class="ename" data-go="/o/${encodeURIComponent(opgId)}/e/${encodeURIComponent(f)}">${esc(f)}<span class="chev">›</span></button>
@@ -1479,6 +1482,8 @@ async function viewOverview(m, opgId) {
     for (const f of o.floors) {
       const all = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f), us = all.filter((u) => u.real), fael = all.filter((u) => !u.real);
     const label = (u) => { const n = unitName(u); return n.length <= 3 ? "Bolig" : n; };
+    // Etager uden boliger, uden tegning og uden registreringer (fx kælder i K1/K3) vises ikke
+    if (!us.length && !pl.length && !fael.some((u) => regsOf(u.id).length) && !(f === "Tag" && TAG[opgId])) continue;
     const faelBtn = fael.map((u) => { const s = stats(regsOf(u.id)); return `<button class="eplan efael" data-go="/u/${encodeURIComponent(u.id)}"><span>Trappe</span>${s.dev ? `<span class="bafv">${s.dev}</span>` : ""}</button>`; }).join("");
       const s = statsUnits(us);
       h += `<h3>${esc(f)} – ${s.n} registreringer${s.dev ? `, <span class="badge b-afv">${s.dev} afv.</span>` : ""}</h3>
@@ -2328,3 +2333,111 @@ async function initSW() {
   initSW();
   try { if (REGS.size) await navigator.storage?.persist?.(); } catch {}
 })();
+
+/* ---------------- Timer (løn og fakturering) ----------------
+ * Ét felt pr. person pr. dag, delt på ugenumre. Hver ser sine egne; Morten ser alle bag
+ * samme kode som ekstraarbejde-oversigten. Gemmes i den delte liste som kind "hours". */
+const isHours = (x) => x.kind === "hours" && !x.deleted;
+const hoursId = (pid, date) => `hours:${pid.replace(/^person:/, "")}:${date}`;
+const parseH = (v) => { const n = parseFloat(String(v).replace(",", ".").trim()); return Number.isFinite(n) && n >= 0 && n <= 24 ? Math.round(n * 4) / 4 : null; };
+const fmtHr = (n) => n ? String(n).replace(".", ",") : "";
+const mondayOf = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const HDAYS = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"];
+let hoursWeek = null, hoursSeg = "mine";
+async function hoursUnlocked(store) {
+  const lock = store["extralock"] && !store["extralock"].deleted ? store["extralock"] : null;
+  return !!lock && (await metaGet("extraUnlocked", "")) === lock.hash;
+}
+function weekBar() {
+  const mon = hoursWeek, sun = addDays(mon, 6), f = (d) => `${d.getDate()}/${d.getMonth() + 1}`;
+  return `<div class="weekbar"><button class="btn small" id="wPrev" aria-label="Forrige uge">‹</button>
+    <button class="wlabel" id="wNow"><b>Uge ${isoWeek(mon)}</b><span>${f(mon)} – ${f(sun)}</span></button>
+    <button class="btn small" id="wNext" aria-label="Næste uge">›</button></div>`;
+}
+function bindWeekBar(redraw) {
+  $("#wPrev").onclick = () => { hoursWeek = addDays(hoursWeek, -7); redraw(); };
+  $("#wNext").onclick = () => { hoursWeek = addDays(hoursWeek, 7); redraw(); };
+  $("#wNow").onclick = () => { hoursWeek = mondayOf(new Date()); redraw(); };
+}
+async function viewHours(m, who) {
+  const my = renderSeq;
+  if (!hoursWeek) hoursWeek = mondayOf(new Date());
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const unlocked = isBoss() && await hoursUnlocked(store);
+  if (who && !unlocked) who = null;
+  if (!MY_NAME && !who) {
+    setTop("Timer", "", false, PLADS.short);
+    m.innerHTML = `<div class="card"><b>Skriv dit navn først</b><div class="small muted">Timer gemmes på dit navn. Forbind med den fælles kode på forsiden.</div><div class="btnrow"><button class="btn primary" data-go="/">Til forsiden</button></div></div>`; return;
+  }
+  const people = peopleOf(store);
+  if (who) return viewHoursWeek(m, store, who, people.find((p) => p.id === who)?.name || who.replace(/^person:/, ""), true);
+  setTop("Timer", isBoss() ? "" : "Kun dine egne timer", false, PLADS.short);
+  let h = isBoss() ? `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle 🔒</button></div>` : "";
+  if (hoursSeg === "alle" && isBoss()) {
+    if (!unlocked) {
+      m.innerHTML = h + `<div class="card"><b>🔒 Alles timer er låst</b><div class="small muted">Samme kode som oversigten over ekstraarbejde.</div>
+        <label class="lbl" for="hkIn">Kode</label><input type="password" id="hkIn" autocomplete="current-password">
+        <div class="btnrow"><button class="btn primary" id="hkGo">Lås op</button></div></div>`;
+      bindSeg(m);
+      const lock = store["extralock"] && !store["extralock"].deleted ? store["extralock"] : null;
+      if (!lock) { $("#hkGo").textContent = "Vælg kode under Ekstra › Oversigt"; $("#hkGo").onclick = () => go("/ekstra/oversigt"); return; }
+      const go_ = async () => { if ((await sha256hex(lock.salt + $("#hkIn").value)) === lock.hash) { await metaSet("extraUnlocked", lock.hash); viewHours(m); } else toast("Forkert kode"); };
+      $("#hkGo").onclick = go_; $("#hkIn").onkeydown = (e) => { if (e.key === "Enter") go_(); };
+      return;
+    }
+    const days = [...Array(7)].map((_, i) => ymd(addDays(hoursWeek, i)));
+    const hs = Object.values(store).filter(isHours);
+    const names = new Map(people.map((p) => [p.id, p.name]));
+    for (const x of hs) if (!names.has(x.person)) names.set(x.person, x.name || x.person.replace(/^person:/, ""));
+    h += weekBar() + `<div class="htable"><div class="hrow hhead"><span>Navn</span>${HDAYS.map((d) => `<span>${d.slice(0, 2)}</span>`).join("")}<span>Ialt</span></div>`;
+    let tot = 0;
+    for (const [pid, name] of names) {
+      const v = days.map((d) => store[hoursId(pid, d)]).map((x) => x && !x.deleted ? x.h || 0 : 0), sum = v.reduce((a, b) => a + b, 0); tot += sum;
+      h += `<button class="hrow" data-go="/timer/${encodeURIComponent(pid)}"><span class="hn">${esc(name)}</span>${v.map((n) => `<span>${fmtHr(n)}</span>`).join("")}<span class="hs">${fmtHr(sum) || "0"}</span></button>`;
+    }
+    h += `<div class="hrow hfoot"><span>I alt</span>${days.map(() => "<span></span>").join("")}<span class="hs">${fmtHr(tot) || "0"}</span></div></div>
+      <p class="small muted">Tryk på et navn for at se og rette ugen.</p>
+      <div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>`;
+    m.innerHTML = h; bindSeg(m); bindWeekBar(() => viewHours(m));
+    $("#hCsv").onclick = () => hoursCsv(store, names);
+    return;
+  }
+  m.innerHTML = h + `<div id="hWeek"></div>`; bindSeg(m);
+  viewHoursWeek($("#hWeek"), store, personId(MY_NAME), MY_NAME, false);
+}
+function bindSeg(m) { m.querySelectorAll("[data-hseg]").forEach((b) => b.onclick = () => { hoursSeg = b.dataset.hseg; viewHours(m); }); }
+function viewHoursWeek(el, store, pid, name, asBoss) {
+  if (asBoss) setTop(name, "Timer", true, "Timer › Alle");
+  const days = [...Array(7)].map((_, i) => addDays(hoursWeek, i)), today = ymd(new Date());
+  const get = (d) => { const x = store[hoursId(pid, ymd(d))]; return x && !x.deleted ? x : null; };
+  const sum = () => days.reduce((a, d) => a + ((get(d) || {}).h || 0), 0);
+  el.innerHTML = weekBar() + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
+      return `<div class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}"><div class="hdl"><b>${HDAYS[i]}</b><span>${d.getDate()}/${d.getMonth() + 1}</span></div>
+        <input class="hin" data-d="${k}" inputmode="decimal" placeholder="–" value="${esc(fmtHr(x ? x.h : 0))}" aria-label="Timer ${HDAYS[i]} ${d.getDate()}/${d.getMonth() + 1}">
+        <input class="hnote" data-d="${k}" placeholder="Hvad/hvor (valgfrit)" value="${esc(x ? x.note || "" : "")}" aria-label="Note ${HDAYS[i]}"></div>`; }).join("")}</div>
+    <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>
+    <p class="small muted">Skriv fx 7,5. Gemmes af sig selv.</p>`;
+  bindWeekBar(() => asBoss ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false));
+  const save = async (k) => {
+    const hEl = el.querySelector(`.hin[data-d="${k}"]`), nEl = el.querySelector(`.hnote[data-d="${k}"]`);
+    const raw = hEl.value.trim(), hv = raw === "" ? 0 : parseH(raw);
+    if (hv === null) { hEl.classList.add("bad"); return toast("Skriv timer som et tal, fx 7,5"); }
+    hEl.classList.remove("bad");
+    const id = hoursId(pid, k), old = store[id];
+    const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: hv, note: nEl.value.trim(), by: MY_NAME || "", updated: nowIso(), deleted: !hv && !nEl.value.trim() };
+    store[id] = x; await saveMat(x);
+    $("#hSum").textContent = fmtHr(sum()) || "0";
+  };
+  el.querySelectorAll(".hin,.hnote").forEach((i) => { i.onchange = () => save(i.dataset.d); i.onkeydown = (e) => { if (e.key === "Enter") i.blur(); }; });
+}
+function hoursCsv(store, names) {
+  const y = hoursWeek.getFullYear(), mo = hoursWeek.getMonth(), pre = `${y}-${String(mo + 1).padStart(2, "0")}`;
+  const rows = [["Navn", "Dato", "Uge", "Timer", "Note"]];
+  const hs = Object.values(store).filter((x) => isHours(x) && x.date.startsWith(pre)).sort((a, b) => (names.get(a.person) || "").localeCompare(names.get(b.person) || "", "da") || a.date.localeCompare(b.date));
+  for (const x of hs) { const [yy, mm, dd] = x.date.split("-").map(Number); rows.push([names.get(x.person) || x.name, `${dd}-${mm}-${yy}`, isoWeek(new Date(yy, mm - 1, dd)), String(x.h).replace(".", ","), x.note || ""]); }
+  const csv = "\ufeff" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
+  const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
+  a.download = `Timer ${PLADS.short} ${pre}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}

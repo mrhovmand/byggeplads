@@ -344,7 +344,7 @@ h2 .small{text-transform:none;letter-spacing:0;font-weight:600}
 .count.has{background:var(--accent)}
 /* Bundmenu */
 #tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#fff;border-top:1.5px solid var(--line);
-  display:grid;grid-template-columns:repeat(4,minmax(0,1fr));padding:2px 4px max(6px, calc(var(--safe-bottom) - 8px))}
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:2px 4px max(6px, calc(var(--safe-bottom) - 8px))}
 #tabs::after{content:"";position:absolute;left:0;right:0;top:100%;height:160px;background:#fff}
 #tabs .tab{position:relative;background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0 4px;
   color:var(--muted);font-size:12px;font-weight:600;min-height:50px}
@@ -400,3 +400,27 @@ body{background:var(--bg);min-height:100vh}
 .efael{position:relative;background:#fff}
 .efael .bafv,.bolig .bafv{position:absolute;top:-7px;right:-5px;min-width:22px;height:22px;border-radius:11px;background:#b3001b;color:#fff;font-size:12px;font-weight:800;display:flex;align-items:center;justify-content:center;padding:0 5px;border:2px solid #fff}
 #btnMore.on{background:var(--accent)}
+
+/* Timer */
+.weekbar{display:flex;gap:8px;align-items:stretch;margin-bottom:10px}
+.weekbar .btn{width:56px;flex:none;font-size:26px;padding:0}
+.wlabel{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fff;border:1.5px solid var(--line);border-radius:14px;min-height:56px}
+.wlabel b{font-size:18px}.wlabel span{font-size:14px;color:var(--muted)}
+.hdays{display:flex;flex-direction:column;gap:6px}
+.hday{display:grid;grid-template-columns:58px 72px minmax(0,1fr);gap:8px;align-items:center;background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:6px 8px}
+.hday.we{background:#f7f7f5}
+.hday.today{border-color:var(--accent)}
+.hdl{display:flex;flex-direction:column;line-height:1.15}.hdl span{font-size:13px;color:var(--muted)}
+.hin{min-height:46px;font-size:20px;font-weight:800;text-align:center;padding:0 4px}
+.hin.bad{border-color:#b3001b}
+.hnote{min-height:46px;font-size:15px}
+.hsum{margin:12px 2px 4px;font-size:18px}
+.htable{background:#fff;border:1.5px solid var(--line);border-radius:12px;overflow:hidden}
+.hrow{display:grid;grid-template-columns:minmax(0,1.7fr) repeat(7,minmax(0,1fr)) minmax(0,1.2fr);width:100%;background:none;border:0;border-top:1px solid var(--line);padding:0;text-align:center;font-size:14px;min-height:46px;align-items:center}
+.hrow>span{padding:4px 1px}
+.hrow .hn{text-align:left;padding-left:8px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hrow .hs{font-weight:800}
+.hhead{border-top:0;font-size:12px;font-weight:700;color:var(--muted);min-height:34px;background:#f3f4f1}
+.hhead span:first-child{text-align:left;padding-left:8px}
+.hfoot{background:#f3f4f1;font-weight:700}.hfoot span:first-child{text-align:left;padding-left:8px}
+.hday input{width:100%;min-width:0}
