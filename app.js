@@ -272,13 +272,12 @@ async function viewHome(m) {
   const order = [...BUILDINGS].sort((a, b) => (BUILD_ORDER[a] || 99) - (BUILD_ORDER[b] || 99));
   for (const b of order) {
     const ops = [...OPG.values()].filter((o) => o.b === b);
-    const us = ops.flatMap((o) => o.units), s = statsUnits(us), pct = us.length ? Math.round(s.done / us.length * 100) : 0;
+    const us = ops.flatMap((o) => o.units), s = statsUnits(us);
     h += `<button class="btile" data-bld="${esc(b)}"><span class="btop"><b>${esc(b)}</b>${BUILD_ORDER[b] ? `<i>#${BUILD_ORDER[b]}</i>` : ""}</span>
       <span class="bsub">${us.length} boliger${ops.length > 1 ? ` · ${ops.length} opg.` : ""}</span>
-      <span class="bbar" aria-label="${s.done} af ${us.length} boliger har registreringer"><span style="width:${pct}%"></span></span>
       ${s.dev ? `<span class="bdev">${s.dev} afv.</span>` : ""}</button>`;
   }
-  h += `</div><p class="small muted">Bjælken viser, hvor mange boliger der har registreringer.</p>`;
+  h += `</div>`;
   h += `<h2>Hele pladsen</h2><div class="list">`;
   if (SITE.length) h += `<button class="row" data-go="/terraen"><div class="main"><div class="name">Terræn, diagrammer og fællesrum</div>
     <div class="sub">Orienteringsplan, kabelskabe, hovedledningsdiagram, hovedudligning, fællesarealer</div></div><span class="chev">›</span></button>`;
