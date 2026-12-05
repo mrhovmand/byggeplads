@@ -206,11 +206,11 @@ function parentRoute() {
 // Tilbage går ét niveau op (dåse → bolig → etage → opgang → oversigt) i stedet for gennem historikken
 $("#btnBack").onclick = () => location.replace("#" + parentRoute());
 
-$("#btnSearch").onclick = () => go("/soeg");
+$("#btnMore").onclick = () => go("/menu");
 // Bundmenu: et tryk på den aktive fane går til toppen af fanen
 document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.onclick = () => { const t = b.dataset.tab; if (("#" + t) === location.hash || (t === "/" && !location.hash.slice(2))) { window.scrollTo({ top: 0, behavior: "smooth" }); return; } location.replace("#" + t); });
 const tabOf = (p) => p[0] === "opgaver" ? "/opgaver" : p[0] === "ekstra" ? "/ekstra" : p[0] === "materialer" ? "/materialer" : ["menu", "rapport", "dalux", "ov"].includes(p[0]) ? "/menu" : "/";
-function markTab(p) { const t = tabOf(p); document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); }
+function markTab(p) { const t = tabOf(p); document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); $("#btnMore").classList.toggle("on", t === "/menu"); }
 async function tabDots() {
   const st = await metaGet("materials", {}), me = personId(MY_NAME || "");
   const myOpen = Object.values(st).filter((x) => isTask(x) && !x.deleted && !x.done && x.list === me).length;
@@ -261,12 +261,8 @@ async function viewHome(m) {
   setTop(PLADS.name, "", false, "Plads");
   const nudge = await backupNudge();
   const elOpen = await elUnlocked();
-  const recent = (await metaGet("recent", [])).filter((r) => r.k === "u" ? UNITS.has(r.id) : OPG.has(r.id)).slice(0, 6);
   if (my !== renderSeq) return;
   let h = homeSyncHtml() + (nudge ? `<div class="status small">${nudge}</div>` : "");
-  h += `<button class="searchbox" data-go="/soeg"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Søg bolig, fx K1-A 2 tv</span></button>`;
-  if (recent.length) h += `<h2>Senest åbnet</h2><div class="chips recent">${recent.map((r) => { const u = UNITS.get(r.id);
-    return r.k === "u" ? `<button class="chip" data-go="/u/${encodeURIComponent(r.id)}">${esc(u.o)} · ${esc(unitName(u))}</button>` : `<button class="chip" data-go="/o/${encodeURIComponent(r.id)}">${esc(opgLabel(r.id))}</button>`; }).join("")}</div>`;
   h += orientHtml();
   h += `<h2>Bygninger <span class="muted small">· i byggerækkefølge</span></h2><div class="bgrid">`;
   const order = [...BUILDINGS].sort((a, b) => (BUILD_ORDER[a] || 99) - (BUILD_ORDER[b] || 99));
