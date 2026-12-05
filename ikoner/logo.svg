@@ -1,8 +1,5 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1024" height="1024" viewBox="0 0 1024 1024">
-<rect width="1024" height="1024" fill="#14181F"/>
-<g fill="none" stroke="#FFFFFF" stroke-width="44" stroke-linejoin="round" stroke-linecap="round">
-<path d="M232 252 H792 V772 H232 Z"/>
-<path d="M512 252 V430 M512 560 V772 M232 520 H400"/>
-</g>
-<path d="M650 330 L560 540 H640 L590 700 L720 470 H640 L690 330 Z" fill="#12A150"/>
+<rect width="1024" height="1024" fill="#12A150"/>
+<path d="M512 170 L830 420 V840 H194 V420 Z" fill="none" stroke="#FFFFFF" stroke-width="48" stroke-linejoin="round"/>
+<path d="M560 400 L430 640 H520 L470 790 L620 560 H530 L590 400 Z" fill="#14181F"/>
 </svg>
