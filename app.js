@@ -236,7 +236,7 @@ async function render() {
   if (seq !== renderSeq) return;
   $("#viewer").hidden = true; $("#photoView").hidden = true;
   window.scrollTo(0, 0);
-  markTab(p); tabDots().catch(() => {});
+  markTab(p);
   try {
     if (p[0] === "soeg") return viewSearch(m);
     if (p[0] === "o" && p[1] && OPG.has(p[1])) return p[2] === "e" && p[3] ? viewFloor(m, p[1], p[3]) : viewOpgang(m, p[1]);
