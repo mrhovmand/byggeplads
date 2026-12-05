@@ -2343,7 +2343,9 @@ const parseH = (v) => { const n = parseFloat(String(v).replace(",", ".").trim())
 const fmtHr = (n) => n ? String(n).replace(".", ",") : "";
 const mondayOf = (d) => { const x = new Date(d.getFullYear(), d.getMonth(), d.getDate()); x.setDate(x.getDate() - ((x.getDay() + 6) % 7)); return x; };
 const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-const HDAYS = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"];
+const HDAYS = ["Man", "Tir", "Ons", "Tor", "Fre", "Lør", "Søn"], HDAYS_L = ["Mandag", "Tirsdag", "Onsdag", "Torsdag", "Fredag", "Lørdag", "Søndag"];
+const MON_S = ["jan", "feb", "mar", "apr", "maj", "jun", "jul", "aug", "sep", "okt", "nov", "dec"];
+const hTxt = (v) => `${v ? fmtHr(v) : "0"} ${v === 1 ? "time" : "timer"}`;
 let hoursWeek = null, hoursSeg = "mine";
 async function hoursUnlocked(store) {
   const lock = store["extralock"] && !store["extralock"].deleted ? store["extralock"] : null;
@@ -2414,9 +2416,9 @@ function viewHoursWeek(el, store, pid, name, asBoss) {
   const get = (d) => { const x = store[hoursId(pid, ymd(d))]; return x && !x.deleted ? x : null; };
   const sum = () => days.reduce((a, d) => a + ((get(d) || {}).h || 0), 0);
   el.innerHTML = weekBar() + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
-      return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS[i]} ${d.getDate()}/${d.getMonth() + 1}">
-        <span class="hdl"><b>${HDAYS[i]}</b><span>${d.getDate()}/${d.getMonth() + 1}</span></span>
-        <span class="hval${x ? " has" : ""}">${x ? fmtHr(x.h) : "–"}</span></button>`; }).join("")}</div>
+      return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS_L[i]} ${d.getDate()}. ${MON_S[d.getMonth()]}">
+        <span class="hdl"><b>${HDAYS_L[i]}</b><span>${d.getDate()}. ${MON_S[d.getMonth()]}</span></span>
+        <span class="hval${x ? " has" : ""}">${hTxt(x ? x.h : 0)}</span></button>`; }).join("")}</div>
     <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>`;
   bindWeekBar(() => asBoss ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false));
   el.querySelectorAll(".hday").forEach((btn) => btn.onclick = async () => {
@@ -2425,7 +2427,7 @@ function viewHoursWeek(el, store, pid, name, asBoss) {
     if (v === null) return;
     const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: v, by: MY_NAME || "", updated: nowIso(), deleted: !v };
     store[id] = x; await saveMat(x);
-    const hv = btn.querySelector(".hval"); hv.textContent = v ? fmtHr(v) : "–"; hv.classList.toggle("has", !!v);
+    const hv = btn.querySelector(".hval"); hv.textContent = hTxt(v); hv.classList.toggle("has", !!v);
     $("#hSum").textContent = fmtHr(sum()) || "0";
   });
 }
@@ -2436,13 +2438,14 @@ function pickHours(cur, title) {
     const IH = 52, ov = document.createElement("div");
     ov.className = "calov";
     ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
-      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${v ? fmtHr(v) : "0"}</div>`).join("")}</div></div>
+      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${hTxt(v)}</div>`).join("")}</div></div>
       <div class="small muted" style="text-align:center">Rul og tryk OK · 0 sletter dagen</div>
       <div class="btnrow"><button class="btn" data-x="no">Annullér</button><button class="btn primary" data-x="ok">OK</button></div></div>`;
     document.body.appendChild(ov);
     const list = ov.querySelector(".wlist");
     const idx = () => Math.max(0, Math.min(vals.length - 1, Math.round(list.scrollTop / IH)));
-    const mark = () => { const i = idx(); list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
+    let last = -1;
+    const mark = () => { const i = idx(); if (i === last) return; if (last >= 0) haptic(); last = i; list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
     requestAnimationFrame(() => { list.scrollTop = Math.max(0, vals.indexOf(Number(cur) || 0)) * IH || (cur ? 0 : vals.indexOf(7.5) * IH); mark(); });
     list.onscroll = mark;
     list.querySelectorAll(".witem").forEach((e, j) => e.onclick = () => list.scrollTo({ top: j * IH, behavior: "smooth" }));
