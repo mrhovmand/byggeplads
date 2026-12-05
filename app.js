@@ -206,17 +206,6 @@ function parentRoute() {
 // Tilbage går ét niveau op (dåse → bolig → etage → opgang → oversigt) i stedet for gennem historikken
 $("#btnBack").onclick = () => location.replace("#" + parentRoute());
 
-// iPhone-app fra hjemmeskærmen: nogle iOS-versioner lægger "bund" over hjemmelinjen, så der bliver et
-// gråt felt under bundmenuen. Mål hullet og læg menuen helt ned.
-function fixTabGap() {
-  const standalone = navigator.standalone || matchMedia("(display-mode: standalone)").matches;
-  const portrait = innerHeight > innerWidth, sh = portrait ? Math.max(screen.height, screen.width) : Math.min(screen.height, screen.width);
-  const gap = standalone ? Math.round(sh - innerHeight) : 0;
-  const ok = gap > 0 && gap < 90;
-  document.documentElement.style.setProperty("--tabgap", ok ? gap + "px" : "0px");
-  document.documentElement.classList.toggle("gapfix", ok);
-}
-fixTabGap(); addEventListener("resize", fixTabGap); addEventListener("orientationchange", () => setTimeout(fixTabGap, 300));
 $("#btnSearch").onclick = () => go("/soeg");
 // Bundmenu: et tryk på den aktive fane går til toppen af fanen
 document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.onclick = () => { const t = b.dataset.tab; if (("#" + t) === location.hash || (t === "/" && !location.hash.slice(2))) { window.scrollTo({ top: 0, behavior: "smooth" }); return; } location.replace("#" + t); });
