@@ -1184,21 +1184,28 @@ async function backupNudge() {
 }
 
 /* ---------------- Opgang ---------------- */
+// Opgang som et snit gennem bygningen: tag øverst, kælder nederst, en knap pr. bolig på hver etage
 async function viewOpgang(m, opgId) {
   const o = OPG.get(opgId);
-  setTop(opgLabel(opgId), "Vælg etage", true, `${PLADS.short} › Bygning ${o.b}`);
+  setTop(opgLabel(opgId), "Vælg bolig", true, `${PLADS.short} › Bygning ${o.b}`);
   addRecent("o", opgId);
   let h = `<div class="btnrow"><button class="btn small" data-go="/ov/${encodeURIComponent(opgId)}">Overblik</button>
-    <button class="btn small" data-draw="${ovImg(o.b)}" data-dtitle="Oversigtsplan ${o.b}">Oversigtsplan</button></div><div class="list">`;
-  for (const f of o.floors) {
-    const us = unitsOn(opgId, f);
-    const s = statsUnits(us.filter((u) => primaryFloor(u) === f));
-    const nb = us.filter((u) => u.real).length;
-    h += `<button class="row" data-go="/o/${encodeURIComponent(opgId)}/e/${encodeURIComponent(f)}">
-      <div class="main"><div class="name">${esc(f)}</div><div class="sub">${nb ? `${nb} boliger` : "Ingen boliger på tegningerne"}${plansFor(opgId, f).some((p) => !p.k) ? " · 📐 etageplan" : ""}${plansFor(opgId, f).some((p) => p.k === "faelles") ? " · 👥 fællesrum" : ""}${plansFor(opgId, f).some((p) => p.k === "brand") ? " · 🔥 brandplan" : ""}${f === "Tag" && TAG[opgId] ? " · har tagnoter" : ""}</div></div>
-      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="chev">›</span></button>`;
+    <button class="btn small" data-draw="${ovImg(o.b)}" data-dtitle="Oversigtsplan ${o.b}">Oversigtsplan</button></div><div class="snit">`;
+  for (const f of [...o.floors].reverse()) {
+    const all = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f), us = all.filter((u) => u.real), fael = all.filter((u) => !u.real);
+    const label = (u) => { const n = unitName(u); return n.length <= 3 ? "Bolig" : n; };
+    const faelBtn = fael.map((u) => { const s = stats(regsOf(u.id)); return `<button class="eplan efael" data-go="/u/${encodeURIComponent(u.id)}"><span>Trappe</span>${s.dev ? `<span class="bafv">${s.dev}</span>` : ""}</button>`; }).join("");
+    const pl = plansFor(opgId, f);
+    const cols = Math.min(Math.max(us.length, 1), 3);
+    h += `<section class="etage"><div class="ehead">
+        <button class="ename" data-go="/o/${encodeURIComponent(opgId)}/e/${encodeURIComponent(f)}">${esc(f)}<span class="chev">›</span></button>
+        <span class="eplans">${faelBtn}${pl.map((p) => drawBtn("eplan", `${planIcon(p)}<span>${p.k === "brand" ? "Brand" : p.k === "faelles" ? "Fælles" : "Plan"}</span>`, planDraw(p), { opg: opgId, floor: f })).join("")}</span></div>`;
+    if (us.length) h += `<div class="ebolig" style="grid-template-columns:repeat(${cols},minmax(0,1fr))">${us.map((u) => { const s = stats(regsOf(u.id));
+        return `<button class="bolig" data-go="/u/${encodeURIComponent(u.id)}"><span class="bn">${esc(label(u))}</span>${s.dev ? `<span class="bafv">${s.dev}</span>` : ""}</button>`; }).join("")}</div>`;
+    else h += `<div class="small muted enone">${f === "Tag" && TAG[opgId] ? "Har tagnoter" : "Ingen boliger"}</div>`;
+    h += `</section>`;
   }
-  h += `</div>${tagNoteHtml(opgId)}`;
+  h += `</div><p class="small muted">Rødt tal = antal afvigelser. Tryk på etagens navn for etageplan og alle detaljer.</p>${tagNoteHtml(opgId)}`;
   m.innerHTML = h;
   bindTagNote(opgId);
 }
@@ -1474,7 +1481,9 @@ async function viewOverview(m, opgId) {
     setTop(`Overblik ${opgId}`, "Pr. etage og bolig");
     let h = "";
     for (const f of o.floors) {
-      const us = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f);
+      const all = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f), us = all.filter((u) => u.real), fael = all.filter((u) => !u.real);
+    const label = (u) => { const n = unitName(u); return n.length <= 3 ? "Bolig" : n; };
+    const faelBtn = fael.map((u) => { const s = stats(regsOf(u.id)); return `<button class="eplan efael" data-go="/u/${encodeURIComponent(u.id)}"><span>Trappe</span>${s.dev ? `<span class="bafv">${s.dev}</span>` : ""}</button>`; }).join("");
       const s = statsUnits(us);
       h += `<h3>${esc(f)} – ${s.n} registreringer${s.dev ? `, <span class="badge b-afv">${s.dev} afv.</span>` : ""}</h3>
         <div class="tablewrap"><table class="sumtable"><tr><th>Bolig</th><th>Reg.</th><th>Afv.</th><th>Typer</th></tr>`;
