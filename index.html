@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="da">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Byggeplads</title>
+<meta name="theme-color" content="#14181f">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Byggeplads">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="ikoner/icon-192.png">
+<link rel="apple-touch-icon" href="ikoner/apple-touch-icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header id="top">
+  <button id="btnBack" class="topbtn tb-back" aria-label="Tilbage ét niveau">‹</button>
+  <div id="titles"><div id="crumb"></div><div id="title">Byggeplads</div><div id="subtitle"></div></div>
+  <button id="btnSearch" class="topbtn tb-icon" aria-label="Søg bolig"><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg></button>
+</header>
+<div id="updateBar" hidden>
+  <span>Der er en ny version af appen. Dine registreringer bevares.</span>
+  <button id="btnUpdate">Opdater nu</button>
+</div>
+<main id="main"></main>
+
+<nav id="tabs" aria-label="Hovedmenu">
+  <button data-tab="/" class="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6l6-2 6 2 6-2v14l-6 2-6-2-6 2z"/><path d="M9 4v14M15 6v14"/></svg><span>Tegninger</span></button>
+  <button data-tab="/opgaver" class="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="16" height="16" rx="3"/><path d="M8 12l3 3 5-6"/></svg><span>Opgaver</span><i class="tdot" id="tabTaskDot" hidden></i></button>
+  <button data-tab="/ekstra" class="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h9l3 3v15H6z"/><path d="M9 10h6M9 14h6M9 18h4"/></svg><span>Ekstra</span></button>
+  <button data-tab="/materialer" class="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8l8-4 8 4-8 4z"/><path d="M4 8v8l8 4 8-4V8"/></svg><span>Materialer</span><i class="tdot" id="tabMatDot" hidden></i></button>
+  <button data-tab="/menu" class="tab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg><span>Mere</span></button>
+</nav>
+
+<!-- Tegningsviser -->
+<div id="viewer" class="overlay" hidden>
+  <div class="vbar">
+    <button data-v="close" class="vbtn vclose">Luk</button>
+    <div id="vtitle"></div>
+  </div>
+  <canvas id="vcanvas"></canvas>
+  <div id="vmeasure" hidden>
+    <div id="vmText">Sæt fingeren under første punkt</div>
+    <div class="vmrow">
+      <span class="vmseg"><button data-v="mp2p" class="vbtn on" id="vmP2P">Punkt til punkt</button><button data-v="mroute" class="vbtn" id="vmRoute">Rute</button></span>
+      <button data-v="mundo" class="vbtn" id="vmUndo" hidden>↶ Fortryd</button>
+      <button data-v="msnap" class="vbtn on" id="vmSnap">🧲 Fang streg</button>
+      <button data-v="mcal" class="vbtn" id="vmCal">Kalibrér</button>
+      <button data-v="mclear" class="vbtn">Ryd</button>
+    </div>
+  </div>
+  <div id="vel" hidden>
+    <div id="velText"></div>
+    <div class="vmrow">
+      <button data-v="el-ny" class="vbtn">Ny føring</button>
+      <button data-v="el-vaek" class="vbtn">〰 Fjernes</button>
+      <button data-v="el-pil" class="vbtn">➜ Pil</button>
+      <button data-v="el-txt" class="vbtn">Tekst</button>
+      <button data-v="el-slet" class="vbtn">Viskelæder</button>
+      <button data-v="el-flyt" class="vbtn">✋ Flyt</button>
+      <button data-v="el-undo" class="vbtn" id="velUndo">↶ Fortryd</button>
+    </div>
+  </div>
+  <div id="vmsg" hidden></div>
+  <div class="vbar vbottom">
+    <button data-v="fit" class="vbtn" id="vFitBtn">Hele ark</button>
+    <button data-v="rot" class="vbtn">Rotér</button>
+    <button data-v="measure" class="vbtn" id="vMeasureBtn">📏 Mål</button>
+    <button data-v="eledit" class="vbtn" id="vElBtn" hidden>✏️ Ret</button>
+    <button data-v="list" class="vbtn">Tegninger ▾</button>
+  </div>
+</div>
+
+<!-- Billedviser -->
+<div id="photoView" class="overlay" hidden>
+  <div class="vbar">
+    <button id="pvClose" class="vbtn vclose">Luk</button>
+    <div></div>
+    <button id="pvDelete" class="vbtn danger">Slet billede</button>
+  </div>
+  <img id="pvImg" alt="Billede">
+</div>
+
+<!-- Dialog -->
+<div id="dialog" class="overlay dim" hidden>
+  <div class="dbox">
+    <div id="dText"></div>
+    <div id="dBtns"></div>
+  </div>
+</div>
+
+<div id="toast" hidden></div>
+<div id="print"></div>
+
+<script src="/sp2/config.js"></script>
+<script src="/sp2/data.js"></script>
+<script src="base.js"></script>
+<script src="sync.js"></script>
+<script src="el.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

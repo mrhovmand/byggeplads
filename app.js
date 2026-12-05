@@ -1,0 +1,2325 @@
+/* Stejlepladsen etape 2 (tidl. SP2 Dåsekontrol) – app
+ * Data gemmes lokalt i IndexedDB ("sp2-daasekontrol"). Databasen må kun udvides:
+ * nye versioner må tilføje stores/felter, men aldrig slette eller nulstille.
+ */
+"use strict";
+
+/* ---------------- Hjælpere ---------------- */
+const $ = (s, el = document) => el.querySelector(s);
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const nowIso = () => new Date().toISOString();
+const fmtDate = (iso) => { if (!iso) return ""; const d = new Date(iso); return d.toLocaleDateString("da-DK") + " " + d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }); };
+// Pladsen appen viser. Senere: én pr. byggeplads, valgt under "Mere".
+const PLADS = { id: "sp2", name: "Stejlepladsen etape 2", short: "Stejlepladsen", sub: "Etape 2", old: "/sp2/" };
+const APP_NAME = "Byggeplads";
+const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
+let toastT;
+function toast(msg, ms = 2200) { const t = $("#toast"); t.textContent = msg; t.hidden = false; clearTimeout(toastT); toastT = setTimeout(() => (t.hidden = true), ms); }
+
+function dialog(text, buttons) {
+  return new Promise((res) => {
+    const d = $("#dialog");
+    $("#dText").textContent = text;
+    const b = $("#dBtns"); b.innerHTML = "";
+    buttons.forEach((x) => {
+      const el = document.createElement("button");
+      el.className = "btn " + (x.cls || "");
+      el.textContent = x.label;
+      el.onclick = () => { d.hidden = true; res(x.value); };
+      b.appendChild(el);
+    });
+    d.hidden = false;
+  });
+}
+const confirmBox = (text, yes = "Ja", cls = "danger") => dialog(text, [{ label: yes, value: true, cls }, { label: "Annullér", value: false }]);
+
+/* ---------------- Database ---------------- */
+const DB_NAME = "byggeplads"; // egen database – den gamle app (sp2-daasekontrol) røres ikke
+let dbp;
+function db() {
+  if (!dbp) dbp = new Promise((res, rej) => {
+    const r = indexedDB.open(DB_NAME, 1);
+    r.onupgradeneeded = () => {
+      const d = r.result;
+      // Kun oprettelse – aldrig sletning.
+      if (!d.objectStoreNames.contains("regs")) d.createObjectStore("regs", { keyPath: "id" }).createIndex("unit", "unit");
+      if (!d.objectStoreNames.contains("photos")) d.createObjectStore("photos", { keyPath: "id" });
+      if (!d.objectStoreNames.contains("meta")) d.createObjectStore("meta", { keyPath: "key" });
+    };
+    r.onsuccess = () => res(r.result);
+    r.onerror = () => rej(r.error);
+  });
+  return dbp;
+}
+async function st(store, mode, fn) {
+  const d = await db();
+  return new Promise((res, rej) => {
+    const t = d.transaction(store, mode);
+    const s = t.objectStore(store);
+    let out;
+    const r = fn(s);
+    if (r) r.onsuccess = () => (out = r.result);
+    t.oncomplete = () => res(out);
+    t.onerror = () => rej(t.error);
+    t.onabort = () => rej(t.error || new Error("Afbrudt"));
+  });
+}
+const dbGetAll = (s) => st(s, "readonly", (o) => o.getAll());
+const dbGet = (s, k) => st(s, "readonly", (o) => o.get(k));
+const dbPut = (s, v) => st(s, "readwrite", (o) => o.put(v));
+const dbDel = (s, k) => st(s, "readwrite", (o) => o.delete(k));
+async function metaGet(key, def) { const r = await dbGet("meta", key); return r ? r.value : def; }
+async function metaSet(key, value) { await dbPut("meta", { key, value }); }
+
+/* ---------------- Projektdata ---------------- */
+const FLOOR_ORDER = ["Kælder", "Stue", "1. sal", "2. sal", "3. sal", "4. sal", "5. sal", "Tag"];
+const FLOOR_SHORT = { "Kælder": "kl.", "Stue": "st.", "1. sal": "1.", "2. sal": "2.", "3. sal": "3.", "4. sal": "4.", "5. sal": "5.", "Tag": "tag" };
+const TYPES = ["Lampeudtag", "Stikkontakt", "Afbryder", "Netværk", "Generelt", "Andet"];
+const DEFAULT_ROOMS = ["Alle rum", "Køkken/alrum", "Stue", "Soveværelse", "Værelse", "Bad", "Gang", "Entré"];
+const DRAW_DIR = window.SP2_DRAW_DIR || "tegninger"; // boligtegninger, oversigter og signatur (ny mappe pr. revision)
+const UNITS = new Map();      // id -> unit
+const OPG = new Map();        // opgang-id -> {id,b,floors[],units[]}
+const BUILDINGS = window.SP2_BUILDINGS;
+
+(function buildIndex() {
+  for (const u of window.SP2_UNITS) {
+    u.real = true; u.img = u.imgSrc || `${DRAW_DIR}/${u.id}.png`;
+    UNITS.set(u.id, u);
+    if (!OPG.has(u.o)) OPG.set(u.o, { id: u.o, b: u.b, units: [], maxFloor: 1 });
+    const o = OPG.get(u.o);
+    o.units.push(u);
+    for (const f of u.f) o.maxFloor = Math.max(o.maxFloor, FLOOR_ORDER.indexOf(f));
+  }
+  for (const o of OPG.values()) {
+    o.floors = ["Kælder", ...FLOOR_ORDER.slice(1, o.maxFloor + 1), "Tag"];
+    for (const f of o.floors) {
+      const id = `F|${o.id}|${f}`;
+      const name = f === "Kælder" ? "Kælder / fællesareal" : f === "Tag" ? "Tag" : "Trappe / fællesareal";
+      UNITS.set(id, { id, b: o.b, o: o.id, f: [f], n: name, k: "", r: [], real: false, img: null });
+    }
+  }
+})();
+const unitsOn = (opgId, floor) => {
+  const o = OPG.get(opgId);
+  // tv. – mf. – th. i den rækkefølge, ellers efter tegningens sidenummer
+  const rank = (u) => { const n = unitName(u); return /\btv\./.test(n) ? 0 : /\bmf\./.test(n) ? 1 : /\bth\./.test(n) ? 2 : 3; };
+  const list = o.units.filter((u) => u.f.includes(floor)).sort((a, b) => rank(a) - rank(b) || parseInt(a.id.split("-")[1]) - parseInt(b.id.split("-")[1]));
+  list.push(UNITS.get(`F|${opgId}|${floor}`));
+  return list;
+};
+const primaryFloor = (u) => u.f[0];
+const ovImg = (b) => `${DRAW_DIR}/${b}-2.png`;
+const SIG_IMG = `${DRAW_DIR}/signatur.png`;
+const PLANS = window.SP2_PLANS || [];
+const ALL_DRAWINGS = () => [...new Set([...[...UNITS.values()].filter((u) => u.img).map((u) => u.img), ...BUILDINGS.map(ovImg), SIG_IMG, ...PLANS.flatMap((p) => [p.img, p.full]), ...SITE.flatMap((d) => [d.src, d.full].filter(Boolean)), ...(ORIENT ? [ORIENT.thumb, ORIENT.img, ORIENT.full] : []), ...Object.values(window.SP2_OPGMAP || {}).map((o) => o.img)])];
+// Etage-/kældertegninger for en opgang og etage
+const plansFor = (opgId, floor) => { const o = OPG.get(opgId); return o ? PLANS.filter((p) => p.b.includes(o.b) && p.f.includes(floor) && (!p.o || p.o.includes(opgId))) : []; };
+const SITE = window.SP2_SITE || [], ORIENT = window.SP2_ORIENT || null;
+const planIcon = (p) => p.k === "brand" ? "🔥" : p.k === "faelles" ? "👥" : "📐";
+// Knap der åbner en tegning med kontekst (opgang/etage/bolig) til "Tegninger"-menuen i viseren
+function drawBtn(cls, label, d, ctx) {
+  return `<button class="${cls}" data-draw="${esc(d.src)}" data-dtitle="${esc(d.title)}"${d.full ? ` data-full="${esc(d.full)}"` : ""}${ctx.unit ? ` data-unit="${esc(ctx.unit)}"` : ""}${ctx.opg ? ` data-opg="${esc(ctx.opg)}"` : ""}${ctx.floor ? ` data-floor="${esc(ctx.floor)}"` : ""}>${label}</button>`;
+}
+const planDraw = (p) => ({ src: p.img, full: p.full, title: `${p.t} (${p.nr})` });
+// Bedste tegning for en bolig: boligtegning, ellers etageplan, ellers oversigtsplan
+function unitDraw(u) {
+  if (u.img) return { src: u.img, title: u.erhverv ? `${u.o} ${unitName(u)} – erhverv (N932 side K3-13)` : `${u.o} ${unitName(u)} – side ${u.id}` };
+  const p = plansFor(u.o, u.f[0])[0];
+  if (p) return planDraw(p);
+  return { src: ovImg(u.b), title: `Oversigtsplan ${u.b}` };
+}
+
+/* ---------------- Tilstand i hukommelsen ---------------- */
+let REGS = new Map(); // id -> reg
+let NAMES = {}, CONFIRMED = {}, TAG = {};
+async function loadAll() {
+  const regs = await dbGetAll("regs");
+  REGS = new Map(regs.map((r) => [r.id, normReg(r)]));
+  NAMES = await metaGet("names", {});
+  CONFIRMED = await metaGet("confirmed", {});
+  TAG = await metaGet("tag", {});
+}
+const unitName = (u) => NAMES[u.id] || u.n;
+const isProposed = (u) => u.real && !NAMES[u.id] && !CONFIRMED[u.id];
+const regsOf = (unitId) => [...REGS.values()].filter((r) => r.unit === unitId).sort((a, b) => a.created.localeCompare(b.created));
+// Ældre registreringer (v1.0–1.2) havde én type i "type" og ingen "anden afvigelse"
+function normReg(r) {
+  if (!Array.isArray(r.types)) r.types = r.type ? [r.type] : [];
+  if (r.devOther === undefined) { r.devOther = false; r.devOtherNote = ""; }
+  return r;
+}
+const isDev = (r) => r.devBox || r.devPipe || r.devOther;
+// Dalux-markering: gemmer et "fingeraftryk" af indholdet, så vi kan se om registreringen er ændret bagefter
+const regSig = (r) => JSON.stringify([r.types, r.typeOther, r.room, !!r.devBox, r.devBoxNote, !!r.devPipe, r.devPipeNote, !!r.devOther, r.devOtherNote, r.photos]);
+const daluxState = (r) => !r.dalux ? "new" : r.dalux.sig === regSig(r) ? "done" : "changed";
+const daluxBadge = (r) => { const st = daluxState(r); return st === "done" ? `<span class="badge b-dlx">✓ I Dalux</span>` : st === "changed" ? `<span class="badge b-dlxc">⚠ Ændret efter Dalux</span>` : ""; };
+async function setDalux(r, on) {
+  r.dalux = on ? { at: nowIso(), by: MY_NAME || "", sig: regSig(r) } : null;
+  r.updated = nowIso(); r.dirty = true;
+  if (draft && draft.id === r.id) draft.dalux = r.dalux;
+  const copy = { ...r, photos: [...(r.photos || [])], types: [...(r.types || [])] };
+  REGS.set(copy.id, copy); await dbPut("regs", copy);
+}
+const CHECKS = { devBox: "Afvigelse dåse", devPipe: "Afvigelse rør/udsparing", devOther: "Anden afvigelse" };
+function stats(regs) { return { n: regs.length, dev: regs.filter(isDev).length }; }
+function statsUnits(units) {
+  let n = 0, dev = 0, done = 0;
+  for (const u of units) { const s = stats(regsOf(u.id)); n += s.n; dev += s.dev; if (s.n) done++; }
+  return { n, dev, done };
+}
+const opgLabel = (id) => id.includes("-") ? `Opgang ${id}` : `Bygning ${id}`;
+const typeParts = (r) => normReg(r).types.map((t) => t === "Andet" ? (r.typeOther ? `Andet: ${r.typeOther}` : "Andet") : t);
+const typeLabel = (r) => typeParts(r).join(" + ") || "Ingen type";
+
+/* ---------------- Navigation ---------------- */
+function go(hash) { location.hash = hash; }
+function parseRoute() {
+  const h = decodeURIComponent(location.hash.slice(1) || "/");
+  const p = h.split("/").filter(Boolean);
+  return p;
+}
+window.addEventListener("hashchange", render);
+const lastFloor = {}; // senest viste etage pr. opgang (bruges for boliger over flere etager)
+function parentRoute() {
+  const p = parseRoute();
+  if (p[0] === "d") {
+    const unit = p[1] === "new" ? p.slice(2).join("/") : REGS.get(p[1])?.unit || draft?.unit;
+    return unit ? "/u/" + encodeURIComponent(unit) : "/";
+  }
+  if (p[0] === "u") {
+    const u = UNITS.get(p.slice(1).join("/")); if (!u) return "/";
+    const f = u.f.includes(lastFloor[u.o]) ? lastFloor[u.o] : u.f[0];
+    return `/o/${encodeURIComponent(u.o)}/e/${encodeURIComponent(f)}`;
+  }
+  if (p[0] === "o" && p[2] === "e") return "/o/" + encodeURIComponent(p[1]);
+  if (p[0] === "ov" && p[1]) return "/o/" + encodeURIComponent(p[1]);
+  if (p[0] === "rapport" || p[0] === "ov") return "/menu";
+  if (p[0] === "opgaver" && p[1] === "t") return taskBack;
+  if (p[0] === "opgaver" && p[1]) return "/opgaver";
+  if (p[0] === "terraen") return "/";
+  if (p[0] === "el") { if (p[1] === "u") { const u = UNITS.get(p[2]); return u ? "/el/o/" + encodeURIComponent(u.o) : "/el"; } return p[1] ? "/el" : "/"; }
+  if (p[0] === "dalux") return "/menu";
+  if (p[0] === "ekstra" && p[1]) return "/ekstra";
+  return "/";
+}
+// Tilbage går ét niveau op (dåse → bolig → etage → opgang → oversigt) i stedet for gennem historikken
+$("#btnBack").onclick = () => location.replace("#" + parentRoute());
+$("#btnSearch").onclick = () => go("/soeg");
+// Bundmenu: et tryk på den aktive fane går til toppen af fanen
+document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.onclick = () => { const t = b.dataset.tab; if (("#" + t) === location.hash || (t === "/" && !location.hash.slice(2))) { window.scrollTo({ top: 0, behavior: "smooth" }); return; } location.replace("#" + t); });
+const tabOf = (p) => p[0] === "opgaver" ? "/opgaver" : p[0] === "ekstra" ? "/ekstra" : p[0] === "materialer" ? "/materialer" : ["menu", "rapport", "dalux", "ov"].includes(p[0]) ? "/menu" : "/";
+function markTab(p) { const t = tabOf(p); document.querySelectorAll("#tabs [data-tab]").forEach((b) => b.classList.toggle("on", b.dataset.tab === t)); }
+async function tabDots() {
+  const st = await metaGet("materials", {}), me = personId(MY_NAME || "");
+  const myOpen = Object.values(st).filter((x) => isTask(x) && !x.deleted && !x.done && x.list === me).length;
+  $("#tabTaskDot").hidden = !myOpen; $("#tabMatDot").hidden = !openMats(st).length;
+}
+
+function setTop(title, sub = "", back = true, crumb = "") {
+  $("#title").textContent = title;
+  $("#subtitle").textContent = sub;
+  $("#crumb").textContent = crumb;
+  $("#btnBack").hidden = !back;
+  document.title = back ? `${title} – ${PLADS.short}` : APP_NAME;
+}
+
+let renderSeq = 0;
+async function render() {
+  const p = parseRoute();
+  const seq = ++renderSeq;
+  const m = $("#main");
+  // Gem evt. ufærdige ændringer før skærmen skiftes
+  if (draft) { clearTimeout(saveT); try { await saveDraft(); } catch (e) { console.error(e); } if (p[0] !== "d") draft = null; }
+  try { await elRefresh(); } catch (e) { console.warn(e); }
+  if (seq !== renderSeq) return;
+  $("#viewer").hidden = true; $("#photoView").hidden = true;
+  window.scrollTo(0, 0);
+  markTab(p); tabDots().catch(() => {});
+  try {
+    if (p[0] === "soeg") return viewSearch(m);
+    if (p[0] === "o" && p[1] && OPG.has(p[1])) return p[2] === "e" && p[3] ? viewFloor(m, p[1], p[3]) : viewOpgang(m, p[1]);
+    if (p[0] === "u" && UNITS.has(p.slice(1).join("/"))) return viewUnit(m, p.slice(1).join("/"));
+    if (p[0] === "d" && p[1]) return viewReg(m, p[1], p[2]);
+    if (p[0] === "ov") return viewOverview(m, p[1]);
+    if (p[0] === "menu") return viewMenu(m);
+    if (p[0] === "rapport") return viewReport(m);
+    if (p[0] === "materialer") return viewMaterials(m);
+    if (p[0] === "terraen") return viewSite(m);
+    if (p[0] === "el") return viewEl(m, p);
+    if (p[0] === "dalux") return viewDalux(m);
+    if (p[0] === "ekstra") return p[1] === "oversigt" ? viewExtraOverview(m) : p[1] ? viewExtra(m, p[1]) : viewExtras(m);
+    if (p[0] === "opgaver") return p[1] === "t" && p[2] ? viewTask(m, p[2]) : p[1] === "indsaet" ? viewTaskPaste(m) : p[1] ? viewTaskList(m, p[1]) : viewTasks(m);
+    return viewHome(m);
+  } catch (e) { console.error(e); m.innerHTML = `<div class="card">Der skete en fejl: ${esc(e.message)}</div>`; }
+}
+
+/* ---------------- Forside ---------------- */
+async function viewHome(m) {
+  const my = renderSeq;
+  setTop(PLADS.name, "", false, "Plads");
+  const nudge = await backupNudge();
+  const elOpen = await elUnlocked();
+  const recent = (await metaGet("recent", [])).filter((r) => r.k === "u" ? UNITS.has(r.id) : OPG.has(r.id)).slice(0, 6);
+  if (my !== renderSeq) return;
+  let h = homeSyncHtml() + (nudge ? `<div class="status small">${nudge}</div>` : "");
+  h += `<button class="searchbox" data-go="/soeg"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg><span>Søg bolig, fx K1-A 2 tv</span></button>`;
+  if (recent.length) h += `<h2>Senest åbnet</h2><div class="chips recent">${recent.map((r) => { const u = UNITS.get(r.id);
+    return r.k === "u" ? `<button class="chip" data-go="/u/${encodeURIComponent(r.id)}">${esc(u.o)} · ${esc(unitName(u))}</button>` : `<button class="chip" data-go="/o/${encodeURIComponent(r.id)}">${esc(opgLabel(r.id))}</button>`; }).join("")}</div>`;
+  h += orientHtml();
+  h += `<h2>Bygninger <span class="muted small">· i byggerækkefølge</span></h2><div class="bgrid">`;
+  const order = [...BUILDINGS].sort((a, b) => (BUILD_ORDER[a] || 99) - (BUILD_ORDER[b] || 99));
+  for (const b of order) {
+    const ops = [...OPG.values()].filter((o) => o.b === b);
+    const us = ops.flatMap((o) => o.units), s = statsUnits(us), pct = us.length ? Math.round(s.done / us.length * 100) : 0;
+    h += `<button class="btile" data-bld="${esc(b)}"><span class="btop"><b>${esc(b)}</b>${BUILD_ORDER[b] ? `<i>#${BUILD_ORDER[b]}</i>` : ""}</span>
+      <span class="bsub">${us.length} boliger${ops.length > 1 ? ` · ${ops.length} opg.` : ""}</span>
+      <span class="bbar" aria-label="${s.done} af ${us.length} boliger har registreringer"><span style="width:${pct}%"></span></span>
+      ${s.dev ? `<span class="bdev">${s.dev} afv.</span>` : ""}</button>`;
+  }
+  h += `</div><p class="small muted">Bjælken viser, hvor mange boliger der har registreringer.</p>`;
+  h += `<h2>Hele pladsen</h2><div class="list">`;
+  if (SITE.length) h += `<button class="row" data-go="/terraen"><div class="main"><div class="name">Terræn, diagrammer og fællesrum</div>
+    <div class="sub">Orienteringsplan, kabelskabe, hovedledningsdiagram, hovedudligning, fællesarealer</div></div><span class="chev">›</span></button>`;
+  h += `</div>` + elHomeHtml(elOpen);
+  m.innerHTML = h;
+  bindLoginCard();
+  bindOrient();
+  m.querySelectorAll("[data-bld]").forEach((x) => x.onclick = () => openBuilding(x.dataset.bld));
+}
+// Bygning: én opgang → direkte; flere → zoomet stueplan med bogstaver (eller en liste)
+async function openBuilding(b) {
+  const ops = [...OPG.values()].filter((o) => o.b === b);
+  if (ops.length === 1) return go("/o/" + encodeURIComponent(ops[0].id));
+  const om = (window.SP2_OPGMAP || {})[b];
+  if (om) return pickOpgang(b, om, ops);
+  const v = await dialog(`Bygning ${b} – vælg opgang`, [...ops.map((o) => ({ label: o.id, value: o.id, cls: "primary" })), { label: "Annullér", value: null }]);
+  if (v) go("/o/" + encodeURIComponent(v));
+}
+async function addRecent(k, id) {
+  const r = (await metaGet("recent", [])).filter((x) => !(x.k === k && x.id === id));
+  r.unshift({ k, id, at: nowIso() }); await metaSet("recent", r.slice(0, 8));
+}
+/* ---------------- Søg bolig ---------------- */
+// "k1a 2 tv", "K1-A-12", "i1-3 st th" – alt små bogstaver, uden tegn og mellemrum
+const squash = (t) => String(t || "").toLowerCase().replace(/sal\b/g, "").replace(/[^a-z0-9æøå]/g, "");
+function searchUnits(q) {
+  const words = String(q).toLowerCase().split(/\s+/).map(squash).filter(Boolean); if (!words.length) return [];
+  // Et enkelt tal eller "st"/"kl" er en etage; resten skal findes i opgang, side og navn
+  const floorOf = (w) => /^\d$/.test(w) ? `${w}. sal` : /^(st|stue|stuen)$/.test(w) ? "Stue" : /^(kl|kaelder|kælder)$/.test(w) ? "Kælder" : null;
+  const floors = words.map(floorOf).filter(Boolean), rest = words.filter((w) => !floorOf(w));
+  const out = [];
+  for (const u of UNITS.values()) {
+    if (!u.real) continue;
+    if (floors.length && !floors.every((f) => u.f.includes(f))) continue;
+    const hay = squash(`${u.o} ${u.id} ${unitName(u)} ${u.k || ""}`);
+    if (rest.every((w) => hay.includes(w))) out.push(u);
+  }
+  return out.sort((a, b) => a.o.localeCompare(b.o, "da") || FLOOR_ORDER.indexOf(a.f[0]) - FLOOR_ORDER.indexOf(b.f[0]) || unitName(a).localeCompare(unitName(b), "da")).slice(0, 60);
+}
+function viewSearch(m) {
+  setTop("Søg bolig", "", true, PLADS.short);
+  m.innerHTML = `<div class="searchfield"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+    <input type="search" id="sQ" placeholder="Fx K1-A 2 tv" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" enterkeyhint="search" aria-label="Søg bolig"></div>
+    <div id="sOpg" class="chips"></div><div class="list" id="sRes"></div>`;
+  const q = $("#sQ");
+  const run = () => {
+    const v = q.value.trim(), us = searchUnits(v), sv = squash(v);
+    const ops = sv ? [...OPG.values()].filter((o) => squash(o.id).startsWith(sv.slice(0, squash(o.id).length)) && sv.length <= squash(o.id).length) : [];
+    $("#sOpg").innerHTML = ops.slice(0, 12).map((o) => `<button class="chip" data-go="/o/${encodeURIComponent(o.id)}">${esc(opgLabel(o.id))}</button>`).join("");
+    $("#sRes").innerHTML = !v ? `<p class="small muted">Skriv opgang, etage og side – fx <b>K1-A 2 tv</b>, <b>I1-3 st</b> eller <b>F5</b>.</p>`
+      : us.length ? us.map((u) => { const s = stats(regsOf(u.id));
+        return `<button class="row" data-go="/u/${encodeURIComponent(u.id)}"><div class="main"><div class="name">${esc(u.o)} · ${esc(unitName(u))}</div>
+          <div class="sub">${esc(u.f.join(", "))} · side ${esc(u.id)}${u.k ? ` · ${esc(u.k)}` : ""}</div></div>${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`; }).join("")
+      : `<p class="muted">Ingen boliger passer på „${esc(v)}“.</p>`;
+  };
+  q.oninput = run; run(); setTimeout(() => q.focus(), 50);
+}
+/* ---------------- Deling: login-kort og status på forsiden ---------------- */
+let loginSkipped = false;
+function homeSyncHtml() {
+  if (!syncConfigured()) return "";
+  if (SESSION) return `<div class="small" id="syncLine" style="margin:0 4px 10px">${esc(syncStatusText())}</div>`;
+  if (loginSkipped) return `<div class="small" style="margin:0 4px 10px"><button class="chip" id="showLogin">⚪ Ikke forbundet – tryk for at skrive fælles kode</button></div>`;
+  return `<div class="card" id="loginCard"><b>Del registreringer med holdet</b>
+    <div class="small muted">Skriv den fælles kode én gang. Så ser I hinandens registreringer, navne, tagnoter, materialeliste og opgaver.</div>
+    <label class="lbl" for="lgName">Dit navn</label><input type="text" id="lgName" value="${esc(MY_NAME)}" placeholder="Fx Tommy" autocomplete="name">
+    <label class="lbl" for="lgCode">Fælles kode</label><input type="text" id="lgCode" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false">
+    <div class="btnrow"><button class="btn primary" id="lgGo">Forbind</button></div>
+    <div class="btnrow"><button class="btn small" id="lgSkip">Ikke nu</button></div>
+    <div class="small" id="lgMsg"></div></div>`;
+}
+function bindLoginCard() {
+  const sl = $("#showLogin"); if (sl) sl.onclick = () => { loginSkipped = false; render(); };
+  const go_ = $("#lgGo"); if (!go_) return;
+  $("#lgSkip").onclick = () => { loginSkipped = true; render(); };
+  go_.onclick = async () => {
+    const code = $("#lgCode").value.trim(), name = $("#lgName").value.trim();
+    if (!code) return toast("Skriv den fælles kode");
+    if (!navigator.onLine) return toast("Der skal være dækning første gang");
+    go_.disabled = true; $("#lgMsg").textContent = "Forbinder …";
+    try { await syncLogin(code, name); toast("Forbundet – deler med holdet"); render(); }
+    catch (e) { go_.disabled = false; $("#lgMsg").textContent = e.status === 400 ? "Forkert kode – prøv igen." : "Kunne ikke forbinde: " + e.message; }
+  };
+}
+
+/* ---------------- Orienteringsplan på forsiden ---------------- */
+// Byggerækkefølge (F5 og F6 kører samtidig)
+const BUILD_ORDER = { K1: 1, K3: 2, I1: 3, F5: 4, F6: 4, J2: 5, J1: 6, F1: 7, F3: 8, F2: 9 };
+function orientHtml() {
+  if (!ORIENT) return "";
+  const spots = Object.entries(ORIENT.hs).filter(([b]) => BUILDINGS.includes(b))
+    .sort((a, b) => (a[0] === "J2") - (b[0] === "J2")) // J2 øverst, hvor den overlapper J1
+    .map(([b, r]) => `<button class="ospot" data-ob="${esc(b)}" style="left:${r[0] * 100}%;top:${r[1] * 100}%;width:${(r[2] - r[0]) * 100}%;height:${(r[3] - r[1]) * 100}%" aria-label="Bygning ${esc(b)}"><span>${esc(b)}</span>${BUILD_ORDER[b] ? `<i class="oord" title="Byggerækkefølge">${BUILD_ORDER[b]}</i>` : ""}</button>`).join("");
+  return `<div class="card orient"><div class="mattitle"><b>Byggepladsen</b><span class="small muted">tryk på en bygning</span></div>
+    <div class="owrap" id="oWrap"><img src="${esc(ORIENT.thumb)}" alt="Orienteringsplan" loading="lazy">${spots}</div>
+    <div class="small muted" style="margin-top:6px"><i class="oord inl">1</i> = byggerækkefølge (F5 og F6 samtidig)</div></div>`;
+}
+function bindOrient() {
+  const w = $("#oWrap"); if (!w) return;
+  w.onclick = async (e) => {
+    const sp = e.target.closest("[data-ob]");
+    if (!sp) return openDrawing({ src: ORIENT.img, full: ORIENT.full, title: ORIENT.title }, {});
+    const b = sp.dataset.ob, ops = [...OPG.values()].filter((o) => o.b === b);
+    sp.classList.add("hit"); setTimeout(() => sp.classList.remove("hit"), 400);
+    if (ops.length === 1) return go("/o/" + encodeURIComponent(ops[0].id));
+    const om = (window.SP2_OPGMAP || {})[b];
+    if (om) return pickOpgang(b, om, ops);
+    const v = await dialog(`Bygning ${b} – vælg opgang`, [...ops.map((o) => ({ label: o.id, value: o.id, cls: "primary" })), { label: "Annullér", value: null }]);
+    if (v) go("/o/" + encodeURIComponent(v));
+  };
+}
+// Zoomet stueplan af bygningen med store knapper på hver opgang
+function pickOpgang(b, om, ops) {
+  const ov = document.createElement("div"); ov.className = "opgpick";
+  const chips = Object.entries(om.chips).filter(([id]) => OPG.has(id))
+    .map(([id, [x, y]]) => `<button class="ochip" data-opg="${esc(id)}" style="left:${Math.min(95, Math.max(5, x * 100))}%;top:${Math.min(94, Math.max(6, y * 100))}%">${esc(id.split("-")[1])}</button>`).join("");
+  ov.innerHTML = `<div class="opgbox"><div class="opghead"><b>Bygning ${esc(b)} – tryk på din opgang</b><button class="btn small" data-x>✕</button></div>
+    <div class="opgimg${Object.keys(om.chips).length > 4 ? " dense" : ""}"><img src="${esc(om.img)}" alt="Stueplan ${esc(b)}">${chips}</div>
+    <div class="small muted" style="margin:6px 2px">Bogstaverne står ved opgangene.</div>
+    <div class="grid">${ops.map((o) => `<button class="tile" data-opg="${esc(o.id)}"><b>${esc(o.id)}</b></button>`).join("")}</div></div>`;
+  const close = () => ov.remove();
+  ov.onclick = (e) => {
+    const t = e.target.closest("[data-opg]");
+    if (t) { close(); go("/o/" + encodeURIComponent(t.dataset.opg)); return; }
+    if (e.target === ov || e.target.closest("[data-x]")) close();
+  };
+  window.addEventListener("hashchange", close, { once: true });
+  document.body.appendChild(ov);
+}
+/* ---------------- Terræn, diagrammer og fællesrum ---------------- */
+function viewSite(m) {
+  setTop("Terræn og diagrammer", "Hele byggepladsen");
+  const groups = new Map(); for (const d of SITE) { if (!groups.has(d.g)) groups.set(d.g, []); groups.get(d.g).push(d); }
+  const ico = { "Terræn": "🗺️", "Diagrammer": "⚡", "Hovedudligning": "⏚", "Fællesarealer": "👥" };
+  let h = "";
+  for (const [g, ds] of groups) h += `<h2>${ico[g] || ""} ${esc(g)}</h2><div class="list">${ds.map((d) => drawBtn("btn", esc(d.label), d, {})).join("")}</div>`;
+  m.innerHTML = h;
+}
+
+
+/* ---------------- Dalux-pakke: zip med en mappe pr. opgang og bolig ---------------- */
+const fileSafe = (t) => String(t).replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim();
+const nameSafe = (t) => String(t).replace(/\./g, "").replace(/[\\/:*?"<>|]+/g, "-").trim().replace(/\s+/g, "-");
+// Med i pakken: registreringer med afvigelse eller billeder
+const daluxRelevant = (r) => r.devBox || r.devPipe || r.devOther || (r.photos || []).length;
+async function viewDalux(m) {
+  const my = renderSeq;
+  setTop("Dalux-pakke", "Vælg opgange");
+  const saved = await metaGet("daluxOpgs", null), inclDone = await metaGet("daluxInclDone", false);
+  if (my !== renderSeq) return;
+  const cnt = {}, chg = {}, done = {};
+  for (const r of REGS.values()) if (daluxRelevant(r)) {
+    const st = daluxState(r);
+    if (st === "done") done[r.opg] = (done[r.opg] || 0) + 1; else cnt[r.opg] = (cnt[r.opg] || 0) + 1;
+    if (st === "changed") chg[r.opg] = (chg[r.opg] || 0) + 1;
+    if (inclDone && st === "done") cnt[r.opg] = (cnt[r.opg] || 0) + 1;
+  }
+  let h = `<div class="card small">Pakken er en zip-fil med en mappe pr. opgang og en undermappe pr. bolig. Hver bolig har sine billeder (navngivet efter boligen) og en Dalux-tekstfil med overskrift og tekst klar til at kopiere – én blok pr. slags afvigelse (indstøbningsdåse, rør/udsparing, andet). Kun registreringer med afvigelse eller billeder kommer med.</div>
+    <div class="btnrow"><button class="btn small" id="dAll">Vælg alle med registreringer</button><button class="btn small" id="dNone">Fravælg alle</button></div>`;
+  for (const b of BUILDINGS) {
+    const ops = [...OPG.values()].filter((o) => o.b === b);
+    h += `<h2>Bygning ${esc(b)}</h2><div class="grid">`;
+    for (const o of ops) {
+      const n = cnt[o.id] || 0, on = saved ? saved.includes(o.id) : false;
+      const nn = n - (inclDone ? done[o.id] || 0 : 0);
+      h += `<button class="tile dsel ${on ? "on" : ""}" data-dopg="${esc(o.id)}"${n ? "" : " disabled"}><b>${on ? "☑" : "☐"} ${esc(o.id)}</b>
+        <span class="sub">${nn ? `${nn} ny${nn > 1 ? "e" : ""}${chg[o.id] ? ` (${chg[o.id]} ændret)` : ""}` : n ? "Ingen nye" : "Intet nyt at sende"}</span>${done[o.id] ? `<span class="sub">✓ ${done[o.id]} i Dalux</span>` : ""}</button>`;
+    }
+    h += `</div>`;
+  }
+  h += `<div class="list" style="margin-top:14px"><button class="check ${inclDone ? "on" : ""}" id="dIncl"><span class="box">${inclDone ? "✓" : ""}</span><span>Medtag også dem, der allerede er oprettet i Dalux</span></button></div>
+    <div class="btnrow" style="margin-top:12px"><button class="btn primary" id="dGo">📦 Hent Dalux-pakke</button></div><div class="small" id="dMsg"></div>`;
+  m.innerHTML = h;
+  const sel = () => [...m.querySelectorAll(".dsel.on")].map((b) => b.dataset.dopg);
+  const paint = (b, on) => { b.classList.toggle("on", on); b.querySelector("b").textContent = `${on ? "☑" : "☐"} ${b.dataset.dopg}`; };
+  m.querySelectorAll(".dsel").forEach((b) => b.onclick = () => { paint(b, !b.classList.contains("on")); metaSet("daluxOpgs", sel()); });
+  $("#dAll").onclick = () => { m.querySelectorAll(".dsel:not([disabled])").forEach((b) => paint(b, true)); metaSet("daluxOpgs", sel()); };
+  $("#dNone").onclick = () => { m.querySelectorAll(".dsel").forEach((b) => paint(b, false)); metaSet("daluxOpgs", sel()); };
+  $("#dIncl").onclick = async () => { await metaSet("daluxInclDone", !inclDone); viewDalux(m); };
+  $("#dGo").onclick = async () => {
+    const opgs = sel(); if (!opgs.length) return toast("Sæt flueben ved mindst én opgang");
+    const btn = $("#dGo"); btn.disabled = true; $("#dMsg").innerHTML = `<span class="spinner"></span> Pakker …`;
+    try { await buildDalux(opgs, inclDone, (t) => { const e = $("#dMsg"); if (e) e.innerHTML = `<span class="spinner"></span> ${esc(t)}`; }); }
+    catch (e) { console.error(e); toast("Pakken kunne ikke laves: " + e.message, 4000); }
+    btn.disabled = false; const e = $("#dMsg"); if (e) e.textContent = "";
+  };
+}
+async function buildDalux(opgs, inclDone, progress) {
+  const take = (r) => daluxRelevant(r) && (inclDone || daluxState(r) !== "done");
+  const packed = [];
+  const enc = new TextEncoder(), files = [], root = `Dalux SP2 ${today()}`;
+  const q = (v) => { v = String(v ?? ""); return /[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const rows = [["Opgang", "Etage", "Bolig", "Tegning side", "Registrering nr.", "Type", "Rum", "Afvigelse dåse", "Afvigelse rør/udsparing", "Anden afvigelse", "Billeder", "Mappe", "Registreret af", "Dato"]];
+  let nRegs = 0, nPh = 0, missing = 0;
+  for (const opg of opgs) {
+    const units = [...new Set(allRegsSorted(opg).map((r) => r.unit))];
+    for (const unitId of units) {
+      const u = UNITS.get(unitId); if (!u) continue;
+      const regs = regsOf(unitId), rel = regs.filter(take); if (!rel.length) continue;
+      packed.push(...rel);
+      const un = unitName(u), folder = `${root}/${fileSafe(opg)}/${fileSafe(`${u.f[0]} – ${un}${u.real ? ` (side ${u.id})` : ""}`)}`;
+      const base = `${nameSafe(opg)}_${nameSafe(un)}`;
+      // Dalux-blokke: én pr. slags afvigelse (dåse / rør / andet) med overskrift og tekst klar til at kopiere
+      const KINDS = [["devBox", "devBoxNote", "Indstøbningsdåse"], ["devPipe", "devPipeNote", "Rør/udsparing"], ["devOther", "devOtherNote", "Andet"]];
+      const sentence = (t) => { t = String(t || "").trim().replace(/\s+/g, " "); if (!t) return ""; t = t[0].toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + "."; };
+      const blocks = KINDS.map(([k, nk, label]) => ({ k, nk, label, lines: [], pics: [] }));
+      const docPics = [];
+      let pn = 0;
+      for (const r of rel) {
+        const i = regs.indexOf(r) + 1; nRegs++;
+        progress(`${opg} · ${un} – registrering ${i}`);
+        const names = [];
+        for (const pid of r.photos || []) {
+          const p = await getPhoto(pid);
+          if (!p) { missing++; continue; }
+          pn++; nPh++; const fn = `${base}_${pn}.jpg`; names.push(fn);
+          files.push({ name: `${folder}/${fn}`, data: new Uint8Array(await p.blob.arrayBuffer()) });
+        }
+        let anyDev = false;
+        for (const bl of blocks) if (r[bl.k]) {
+          anyDev = true;
+          bl.lines.push(`${sentence(r.room || "Bolig").replace(/\.$/, "")}: ${sentence(r[bl.nk]) || sentence(`${typeLabel(r)} – afvigelse`)}`);
+          bl.pics.push(...names);
+        }
+        if (!anyDev) docPics.push(...names.map((n) => `${n} (${r.room || "bolig"} – ${typeLabel(r)})`));
+        rows.push([opg, u.f.join("–"), un, u.real ? u.id : "", i, typeLabel(r), r.room, r.devBox ? r.devBoxNote || "ja" : "", r.devPipe ? r.devPipeNote || "ja" : "", r.devOther ? r.devOtherNote || "ja" : "", names.join(", "), folder.slice(root.length + 1), r.by || "", fmtDate(r.created)]);
+      }
+      let txt = `DALUX – ${opg} · ${un}${u.real ? ` (tegning side ${u.id}, ${u.f.join("–")})` : ` (${u.f.join("–")})`}\r\n`;
+      if (rel.some((r) => daluxState(r) === "changed")) txt += `\r\nOBS: Mindst én registrering er ændret, efter den blev oprettet i Dalux – ret den eksisterende mangel i stedet for at oprette en ny.\r\n`;
+      if (rel.some((r) => daluxState(r) === "done")) txt += `\r\n(Indeholder også registreringer, der allerede er oprettet i Dalux.)\r\n`;
+      let nb = 0;
+      for (const bl of blocks) if (bl.lines.length) {
+        nb++;
+        txt += `\r\n────────── ${nb} ──────────\r\nOverskrift:\r\n${opg}, ${un} – ${bl.label}\r\n\r\nTekst:\r\n${bl.lines.join("\r\n")}\r\n`;
+        if (bl.pics.length) txt += `\r\nBilleder: ${[...new Set(bl.pics)].join(", ")}\r\n`;
+      }
+      if (docPics.length) txt += `\r\n────────── Øvrige billeder (ingen afvigelse) ──────────\r\n${docPics.join("\r\n")}\r\n`;
+      files.push({ name: `${folder}/${base}_Dalux.txt`, data: enc.encode("﻿" + txt) });
+    }
+  }
+  if (!nRegs) return toast(inclDone ? "Der er ingen registreringer med afvigelse eller billeder i de valgte opgange" : "Der er ikke noget nyt til Dalux i de valgte opgange");
+  files.unshift({ name: `${root}/oversigt.csv`, data: enc.encode("﻿" + rows.map((r) => r.map(q).join(";")).join("\r\n")) });
+  progress("Laver zip-fil …");
+  const blob = await zipBlob(files);
+  const ok = await offerFile(blob, `Dalux-SP2-${opgs.length === 1 ? nameSafe(opgs[0]) + "-" : ""}${today()}.zip`,
+    `Dalux-pakke med ${nRegs} registreringer og ${nPh} billeder er klar.${missing ? ` ${missing} billede(r) kunne ikke hentes uden dækning.` : ""}`);
+  if (!ok) return;
+  const toMark = packed.filter((r) => daluxState(r) !== "done");
+  if (!toMark.length) return;
+  const v = await dialog(`Når de er lagt i Dalux: markér de ${toMark.length} registreringer som oprettet, så de ikke kommer med igen næste gang?`,
+    [{ label: "Ja, markér dem", value: true, cls: "primary" }, { label: "Ikke endnu", value: null }]);
+  if (!v) return;
+  for (const r of toMark) await setDalux(r, true);
+  syncSoon(); toast(`${toMark.length} markeret som oprettet i Dalux`); render();
+}
+
+/* ---------------- Ekstraarbejde (arbejdssedler) ----------------
+   Gemmes i den delte liste (kind: "extra"). Alle kan oprette; den der oprettede og Morten kan rette; kun Morten kan slette.
+   Oversigten er låst med en ekstra kode, som Morten vælger på sin telefon (gemmes som hash i den delte liste). */
+const isExtra = (x) => x.kind === "extra" && !x.deleted;
+const extrasOf = (store, withArchived = false) => Object.values(store).filter((x) => isExtra(x) && (withArchived || !x.archived)).sort((a, b) => (b.nr || 0) - (a.nr || 0) || b.created.localeCompare(a.created));
+// Næste nummer = højeste nummer blandt sedler der findes (også arkiverede) + 1. Slettede sedler tæller ikke, så nummeret bliver ledigt igen.
+const nextExtraNr = (store) => Object.values(store).filter((x) => x.kind === "extra" && !x.deleted).reduce((n, x) => Math.max(n, Number(x.nr) || 0), 0) + 1;
+const canEditExtra = (x) => isBoss() || (x.by && normName(x.by) === normName(MY_NAME));
+const hoursOf = (x) => { const v = parseFloat(String(x.hours || "").replace(",", ".")); return isFinite(v) ? v : 0; };
+const fmtH = (h) => (Math.round(h * 100) / 100).toString().replace(".", ",");
+function extraCardHtml(store) {
+  const xs = extrasOf(store);
+  const lines = xs.slice(0, 3).map((x) => `<div class="matline">Nr. ${esc(x.nr)} – ${esc(x.title || "(uden overskrift)")}</div>`).join("");
+  return `<button class="card matcard" data-go="/ekstra"><div class="mattitle"><b>Ekstraarbejde</b><span class="count ${xs.length ? "has" : ""}">${xs.length}</span></div>
+    ${lines || `<div class="matline muted">Ingen sedler – tryk for at oprette</div>`}${xs.length > 3 ? `<div class="matline muted">+ ${xs.length - 3} mere …</div>` : ""}</button>`;
+}
+function extraText(x) {
+  const parts = [`Ekstraarbejde nr. ${x.nr}${x.title ? " – " + x.title : ""}` + (x.when ? `\nDato/uge: ${x.when}` : "")];
+  if (x.desc) parts.push(`Beskrivelse:\n${x.desc.trim()}`);
+  if (x.mats) parts.push(`Materialer:\n${x.mats.trim()}`);
+  if (x.hours) parts.push(`Timer: ${x.hours}`);
+  return parts.join("\n\n");
+}
+async function viewExtras(m) {
+  const my = renderSeq;
+  setTop("Ekstraarbejde", syncConfigured() ? "Delt med holdet" : "", false, PLADS.short);
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const xs = extrasOf(store);
+  m.innerHTML = `<div class="btnrow"><button class="btn primary" id="xNew">＋ Opret ekstraarbejde</button></div>
+    ${isBoss() ? `<div class="btnrow"><button class="btn" data-go="/ekstra/oversigt">📊 Oversigt (timer) 🔒</button></div>` : ""}
+    <div class="list">${xs.map((x) => `<button class="row" data-go="/ekstra/${encodeURIComponent(x.id)}"><div class="main">
+      <div class="name">Nr. ${esc(x.nr)} – ${esc(x.title || "(uden overskrift)")}</div>
+      <div class="sub">${esc(extraWho(x) || "?")}${x.when ? ` · ${esc(x.when)}` : ""}${x.hours ? ` · ${esc(x.hours)} t` : ""}${(x.photos || []).length ? ` · 📷 ${x.photos.length}` : ""}</div></div><span class="chev">›</span></button>`).join("") || `<p class="muted">Ingen sedler endnu.</p>`}</div>
+    ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
+  $("#xNew").onclick = async () => {
+    const st = await metaGet("materials", {}), d = new Date();
+    const me = whoChoices(st).find((n) => normName(n) === normName(MY_NAME));
+    const x = { id: uid(), kind: "extra", nr: nextExtraNr(st), who: me || "", title: "", when: `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`, desc: "", mats: "", hours: "", photos: [], by: MY_NAME || "", created: nowIso() };
+    await saveMat(x); go("/ekstra/" + encodeURIComponent(x.id));
+  };
+}
+async function viewExtra(m, id) {
+  const my = renderSeq;
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const x = store[id];
+  if (!x || x.deleted || (x.archived && !isBoss())) { setTop("Ekstraarbejde"); m.innerHTML = `<p class="muted">Sedlen findes ikke længere${x && x.archived ? " – den er arkiveret" : ""}.</p>`; return; }
+  x.photos = x.photos || [];
+  const ed = canEditExtra(x), ro = ed ? "" : " readonly";
+  setTop(`Ekstraarbejde nr. ${x.nr}`, x.by ? `Oprettet af ${x.by}` : "");
+  m.innerHTML = `
+    ${isBoss() ? `<label class="lbl" for="xNr">Nummer</label><input type="number" id="xNr" value="${esc(x.nr)}" inputmode="numeric">` : ""}
+    <label class="lbl" for="xTitle">Overskrift</label><input type="text" id="xTitle" value="${esc(x.title)}" placeholder="Fx Ekstra stikkontakt i skur"${ro}>
+    <label class="lbl" for="xWhen">Dato eller uge</label>
+    <div class="matadd"><input type="text" id="xWhen" value="${esc(x.when)}" placeholder="Fx 24.11.2026 eller uge 48"${ro}>${ed ? `<button class="btn" id="xCal" aria-label="Vælg dato i kalender">📅</button>` : ""}</div>
+    <label class="lbl">Udført af</label>
+    <div class="chips" id="xWho">${whoChoices(store).map((n) => `<button class="chip ${normName(extraWho(x)) === normName(n) ? "on" : ""}" data-who="${esc(n)}"${ed ? "" : " disabled"}>${esc(n)}</button>`).join("")}<button class="chip ${extraWho(x) && !whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "on" : ""}" data-who=""${ed ? "" : " disabled"}>Andre</button></div>
+    <div id="xWhoOther" ${extraWho(x) && !whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : "hidden"}><input type="text" id="xWhoName" value="${esc(whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : extraWho(x))}" placeholder="Navn" autocomplete="off"${ro}></div>
+    <label class="lbl" for="xDesc">Beskrivelse – hvor og hvad er lavet</label><textarea id="xDesc" rows="5"${ro}>${esc(x.desc)}</textarea>
+    <label class="lbl" for="xMats">Materialer (hvis brugt)</label><textarea id="xMats" rows="3" placeholder="Fx 1 stk. dobbelt stikkontakt, 10 m PVL 3G1,5"${ro}>${esc(x.mats)}</textarea>
+    <label class="lbl" for="xHours">Timer</label><input type="text" id="xHours" value="${esc(x.hours)}" inputmode="decimal" placeholder="Fx 1,5"${ro}>
+    <label class="lbl">Billeder (${x.photos.length})</label>
+    <div class="thumbs" id="xThumbs"></div>
+    ${ed ? `<div class="btnrow"><button class="btn yellow" id="xAddPhoto">＋ Billede</button></div>
+    <input type="file" id="xFile" accept="image/*" multiple hidden>
+    <div id="xBusy" class="small" hidden><span class="spinner"></span> Komprimerer billede …</div>` : `<p class="small muted">Kun ${esc(x.by || "den der oprettede sedlen")} og Morten kan rette i den.</p>`}
+    <div class="btnrow" style="margin-top:16px"><button class="btn" id="xCopy">📋 Kopiér som tekst (til mail)</button></div>
+    <div class="btnrow"><button class="btn primary" id="xDone">Færdig</button></div>
+    ${isBoss() ? `<div class="btnrow"><button class="btn small" id="xArch">${x.archived ? "↩︎ Hent tilbage fra arkivet" : "🗄️ Arkivér (skjul for de andre)"}</button></div>
+      <div class="btnrow"><button class="btn danger small" id="xDel">Slet sedlen</button></div>` : ""}
+    ${x.archived ? `<p class="small muted">Arkiveret ${fmtWhen(x.archivedAt)} – kun synlig i din oversigt.</p>` : ""}
+    <p class="small muted">Gemmes automatisk${syncConfigured() ? " og deles med holdet" : ""}.</p>`;
+  let t = null;
+  const save = () => { clearTimeout(t); return saveMat(x); };
+  const soon = () => { clearTimeout(t); t = setTimeout(save, 700); };
+  if (ed) {
+    [["xTitle", "title"], ["xWhen", "when"], ["xDesc", "desc"], ["xMats", "mats"], ["xHours", "hours"]].forEach(([el, k]) => { $("#" + el).oninput = (e) => { x[k] = e.target.value; soon(); }; });
+  }
+  if (ed) {
+    $("#xCal").onclick = async () => {
+      const m_ = String(x.when || "").match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
+      const cur = m_ ? ymd(new Date(Number(m_[3].length === 2 ? "20" + m_[3] : m_[3]), Number(m_[2]) - 1, Number(m_[1]))) : "";
+      const v = await pickDate(cur, "Vælg dato"); if (v === null) return;
+      const d = v ? parseYmd(v) : null; x.when = d ? `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` : ""; $("#xWhen").value = x.when; save();
+    };
+    m.querySelectorAll("[data-who]").forEach((b) => b.onclick = () => {
+      m.querySelectorAll("[data-who]").forEach((c) => c.classList.toggle("on", c === b));
+      const other = !b.dataset.who; $("#xWhoOther").hidden = !other;
+      if (other) { x.who = $("#xWhoName").value.trim(); $("#xWhoName").focus(); } else x.who = b.dataset.who;
+      soon();
+    });
+    $("#xWhoName").oninput = (e) => { x.who = e.target.value.trim(); soon(); };
+  }
+  const nr = $("#xNr"); if (nr) nr.oninput = () => { const v = parseInt(nr.value); if (v > 0) { x.nr = v; setTop(`Ekstraarbejde nr. ${v}`, x.by ? `Oprettet af ${x.by}` : ""); soon(); } };
+  const thumbs = async () => {
+    const box = $("#xThumbs"); if (!box) return; box.innerHTML = "";
+    box.previousElementSibling.textContent = `Billeder (${x.photos.length})`;
+    for (const pid of x.photos) {
+      const p = await getPhoto(pid); const b = document.createElement("button");
+      if (!p) { b.innerHTML = `<span class="small muted">Billedet hentes, når der er dækning</span>`; box.appendChild(b); continue; }
+      const url = URL.createObjectURL(p.blob); b.innerHTML = `<img src="${url}" alt="Billede">`;
+      b.onclick = () => openPhoto(pid, url, ed ? async () => { x.photos = x.photos.filter((q) => q !== pid); await dbDel("photos", pid); await save(); thumbs(); } : null);
+      box.appendChild(b);
+    }
+  };
+  thumbs();
+  if (ed) {
+    $("#xAddPhoto").onclick = () => $("#xFile").click();
+    $("#xFile").onchange = (e) => addPhotoFiles(e, "#xBusy", async (blob) => { const pid = uid(); await dbPut("photos", { id: pid, reg: "extra:" + x.id, blob, created: nowIso() }); x.photos.push(pid); await save(); await thumbs(); });
+  }
+  $("#xCopy").onclick = async () => { const txt = extraText(x); try { await navigator.clipboard.writeText(txt); toast("Kopieret – sæt ind i en mail"); } catch { await dialog(txt, [{ label: "Luk", value: null }]); } };
+  $("#xDone").onclick = async () => { await save(); location.replace("#/ekstra"); };
+  const del = $("#xDel"); if (del) del.onclick = async () => { if (!(await confirmBox(`Slet ekstraarbejde nr. ${x.nr}?`, "Slet"))) return; x.deleted = true; await save(); location.replace("#/ekstra"); };
+  const ar = $("#xArch"); if (ar) ar.onclick = async () => {
+    x.archived = !x.archived; x.archivedAt = x.archived ? nowIso() : "";
+    await save(); toast(x.archived ? `Nr. ${x.nr} er arkiveret` : `Nr. ${x.nr} er hentet tilbage`);
+    location.replace(x.archived ? "#/ekstra/oversigt" : "#/ekstra");
+  };
+}
+// Valgmuligheder til "Udført af": holdets personer (Tommy, Daniel, Stephan, Morten + evt. flere)
+const whoChoices = (store) => { const p = peopleOf(store).map((q) => q.name), order = ["Tommy", "Daniel", "Stephan", "Morten"]; return [...order.filter((n) => p.includes(n)), ...p.filter((n) => !order.includes(n))]; };
+// Udført af: eget felt (who); ældre sedler bruger den der oprettede
+const extraWho = (x) => (x.who !== undefined ? x.who : x.by) || "";
+// "28/11 – 2 timer – Tommy" (dele uden indhold udelades)
+function extraLine(x) {
+  const h = hoursOf(x);
+  return [x.when || "", x.hours ? `${fmtH(h)} ${h === 1 ? "time" : "timer"}` : "", extraWho(x)].filter(Boolean).join(" – ");
+}
+// Én A4-side pr. ekstraarbejde (til print/PDF)
+async function extraPagesHtml(xs) {
+  const nl = (t) => esc((t || "").trim()).replace(/\n/g, "<br>");
+  let h = "";
+  for (const x of xs) {
+    const imgs = [];
+    for (const pid of (x.photos || []).slice(0, 4)) { const p = await getPhoto(pid); if (p) imgs.push(await blobToDataUrl(p.blob)); }
+    // Felterne strækkes, så siden altid er fyldt: med billeder deles pladsen, uden billeder får teksten det hele
+    h += `<section class="xp">
+      <div class="xptop"><div><div class="xpproj">Stejlepladsen etape 2</div><div class="xpkind">Ekstraarbejde</div></div>
+        <div class="xpnr"><span>Nr.</span><b>${esc(x.nr)}</b></div></div>
+      <div class="xptitle">${esc(x.title || "Uden overskrift")}</div>
+      <div class="xpsec ${imgs.length ? "grow1" : "grow2"}"><div class="xplabel">Beskrivelse af arbejdet</div><div class="xpfield">${nl(x.desc)}</div></div>
+      <div class="xpsec grow1"><div class="xplabel">Materialer</div><div class="xpfield">${nl(x.mats)}</div></div>
+      <div class="xpsec"><div class="xplabel">Dato, timer og udført af</div><div class="xpfield xpline">${esc(extraLine(x)) || "&nbsp;"}</div></div>
+      ${imgs.length ? `<div class="xpsec grow2"><div class="xplabel">Billeder</div><div class="xpimgs n${imgs.length}">${imgs.map((u) => `<div><img src="${u}" alt=""></div>`).join("")}</div></div>` : ""}
+      <div class="xpfoot"><span>Stejlepladsen etape 2 · Ekstraarbejde nr. ${esc(x.nr)}</span><span>Udskrevet ${new Date().toLocaleDateString("da-DK")}${(x.photos || []).length > 4 ? ` · ${x.photos.length - 4} billede(r) mere i appen` : ""}</span></div>
+    </section>`;
+  }
+  return h;
+}
+// Oversigt med egen kode (kun Morten)
+async function sha256hex(s) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join(""); }
+async function viewExtraOverview(m) {
+  const my = renderSeq;
+  setTop("Ekstraarbejde – oversigt", "Kun for Morten");
+  const store = await metaGet("materials", {}), unlocked = await metaGet("extraUnlocked", "");
+  if (my !== renderSeq) return;
+  const lock = store["extralock"] && !store["extralock"].deleted ? store["extralock"] : null;
+  if (!lock) {
+    if (!isBoss()) { m.innerHTML = `<p class="muted">Oversigten er ikke slået til.</p>`; return; }
+    m.innerHTML = `<div class="card"><b>Vælg en kode til oversigten</b><div class="small muted">Koden gælder kun oversigten over timer. Den deles ikke med nogen, og telefonen husker den bagefter. Mindst 4 tegn.</div>
+      <label class="lbl" for="lk1">Kode</label><input type="password" id="lk1" autocomplete="new-password">
+      <label class="lbl" for="lk2">Gentag koden</label><input type="password" id="lk2" autocomplete="new-password">
+      <div class="btnrow"><button class="btn primary" id="lkSet">Gem kode</button></div></div>`;
+    $("#lkSet").onclick = async () => {
+      const a = $("#lk1").value, b = $("#lk2").value;
+      if (a.length < 4) return toast("Koden skal være mindst 4 tegn"); if (a !== b) return toast("De to koder er ikke ens");
+      const salt = uid(), hash = await sha256hex(salt + a);
+      await saveMat({ id: "extralock", kind: "extralock", salt, hash, created: nowIso() }); await metaSet("extraUnlocked", hash);
+      toast("Koden er gemt"); viewExtraOverview(m);
+    };
+    return;
+  }
+  if (unlocked !== lock.hash) {
+    m.innerHTML = `<div class="card"><b>🔒 Oversigten er låst</b><label class="lbl" for="lkIn">Kode</label><input type="password" id="lkIn" autocomplete="current-password">
+      <div class="btnrow"><button class="btn primary" id="lkGo">Lås op</button></div></div>`;
+    const go_ = async () => { if ((await sha256hex(lock.salt + $("#lkIn").value)) === lock.hash) { await metaSet("extraUnlocked", lock.hash); viewExtraOverview(m); } else toast("Forkert kode"); };
+    $("#lkGo").onclick = go_; $("#lkIn").onkeydown = (e) => { if (e.key === "Enter") go_(); };
+    return;
+  }
+  const showArch = await metaGet("extraShowArch", true);
+  const xs = extrasOf(store, showArch).sort((a, b) => (a.nr || 0) - (b.nr || 0));
+  const total = xs.reduce((n, x) => n + hoursOf(x), 0);
+  const picked = new Set(await metaGet("extraPicked", []));
+  m.innerHTML = `<div class="btnrow"><button class="btn small" id="xArchTog">${showArch ? "Skjul arkiverede" : "Vis også arkiverede"}</button><button class="btn small" id="xPickAll">Vælg alle</button></div>
+    <div class="xtable"><table><thead><tr><th class="c">✓</th><th>Nr.</th><th>Overskrift</th><th>Dato/uge</th><th class="r">Timer</th><th>Af</th></tr></thead><tbody>
+    ${xs.map((x) => `<tr class="${x.archived ? "arch" : ""}"><td class="c"><button class="xpick ${picked.has(x.id) ? "on" : ""}" data-xpick="${esc(x.id)}" aria-label="Vælg nr. ${esc(x.nr)}">${picked.has(x.id) ? "✓" : ""}</button></td>
+      <td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.nr)}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.title || "")}${x.archived ? ` <span class="badge">arkiveret</span>` : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.when || "")}</td><td class="r" data-go="/ekstra/${encodeURIComponent(x.id)}">${x.hours ? esc(fmtH(hoursOf(x))) : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWho(x))}</td></tr>`).join("")}
+    </tbody><tfoot><tr><td></td><td></td><td><b>I alt</b></td><td></td><td class="r"><b>${fmtH(total)}</b></td><td></td></tr></tfoot></table></div>
+    <div class="btnrow"><button class="btn primary" id="xPdf">🖨️ PDF af valgte (én A4 pr. seddel)</button></div>
+    <div class="btnrow"><button class="btn" id="xPdfFile">Gem valgte som fil (HTML)</button><button class="btn" id="xArchSel">🗄️ Arkivér valgte</button></div>
+    <div class="btnrow"><button class="btn" id="xCsv">Hent som Excel (CSV)</button></div>
+    <div class="btnrow"><button class="btn small" id="xLock">Lås oversigten igen på denne telefon</button><button class="btn small" id="xNewCode">Skift kode</button></div>`;
+  $("#xCsv").onclick = async () => {
+    const q = (v) => { v = String(v ?? ""); return /[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+    const rows = [["Nr.", "Overskrift", "Dato/uge", "Timer", "Beskrivelse", "Materialer", "Oprettet af", "Oprettet", "Billeder", "Arkiveret"],
+      ...xs.map((x) => [x.nr, x.title, x.when, x.hours ? fmtH(hoursOf(x)) : "", x.desc, x.mats, extraWho(x), fmtDate(x.created), (x.photos || []).length, x.archived ? fmtDate(x.archivedAt) : ""]), [], ["", "I alt", "", fmtH(total)]];
+    await offerFile(new Blob(["﻿" + rows.map((r) => r.map(q).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }), `Ekstraarbejde-SP2-${today()}.csv`, `Oversigt med ${xs.length} sedler og ${fmtH(total)} timer er klar.`);
+  };
+  const sel = () => xs.filter((x) => picked.has(x.id));
+  m.querySelectorAll("[data-xpick]").forEach((b) => b.onclick = async () => {
+    const id = b.dataset.xpick; picked.has(id) ? picked.delete(id) : picked.add(id);
+    b.classList.toggle("on", picked.has(id)); b.textContent = picked.has(id) ? "✓" : ""; await metaSet("extraPicked", [...picked]);
+  });
+  $("#xPickAll").onclick = async () => { const all = xs.every((x) => picked.has(x.id)); xs.forEach((x) => all ? picked.delete(x.id) : picked.add(x.id)); await metaSet("extraPicked", [...picked]); viewExtraOverview(m); };
+  $("#xArchTog").onclick = async () => { await metaSet("extraShowArch", !showArch); viewExtraOverview(m); };
+  $("#xPdf").onclick = async () => {
+    const s_ = sel(); if (!s_.length) return toast("Sæt flueben ved de sedler, der skal med");
+    toast("Laver PDF …"); const p = $("#print"); p.innerHTML = await extraPagesHtml(s_);
+    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+    window.print();
+  };
+  $("#xPdfFile").onclick = async () => {
+    const s_ = sel(); if (!s_.length) return toast("Sæt flueben ved de sedler, der skal med");
+    const css = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((r) => r.cssText); } catch { return []; } }).filter((t) => t.startsWith(".xp")).join("\n");
+    const html = `<!DOCTYPE html><html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Ekstraarbejde SP2 ${today()}</title><style>body{margin:0}${css}@page{size:A4;margin:12mm}</style></head><body>${await extraPagesHtml(s_)}</body></html>`;
+    await offerFile(new Blob([html], { type: "text/html" }), `Ekstraarbejde-SP2-${today()}.html`, `${s_.length} sedler er klar. Åbn filen og vælg Udskriv → Gem som PDF.`);
+  };
+  $("#xArchSel").onclick = async () => {
+    const s_ = sel().filter((x) => !x.archived); if (!s_.length) return toast("Ingen valgte, der ikke allerede er arkiveret");
+    if (!(await confirmBox(`Arkivér ${s_.length} seddel/sedler? De forsvinder hos de andre, men bliver her i oversigten.`, "Arkivér"))) return;
+    for (const x of s_) { x.archived = true; x.archivedAt = nowIso(); await saveMat(x); }
+    toast(`${s_.length} arkiveret`); viewExtraOverview(m);
+  };
+  $("#xLock").onclick = async () => { await metaSet("extraUnlocked", ""); go("/ekstra"); };
+  $("#xNewCode").onclick = async () => { if (!(await confirmBox("Vælg en ny kode til oversigten?", "Ny kode"))) return; await saveMat({ ...lock, deleted: true }); await metaSet("extraUnlocked", ""); viewExtraOverview(m); };
+}
+
+/* ---------------- Materialeliste ---------------- */
+const openMats = (mats) => Object.values(mats).filter((x) => !x.kind && !x.deleted && !x.done).sort((a, b) => a.created.localeCompare(b.created));
+function materialsCardHtml(mats) {
+  const open = openMats(mats);
+  const lines = open.slice(0, 3).map((x) => `<div class="matline">• ${esc(x.text)}</div>`).join("");
+  return `<button class="card matcard" data-go="/materialer"><div class="mattitle"><b>Materialeliste</b><span class="count ${open.length ? "has" : ""}">${open.length}</span></div>
+    ${lines || `<div class="matline muted">Tom – tryk for at tilføje</div>`}${open.length > 3 ? `<div class="matline muted">+ ${open.length - 3} mere …</div>` : ""}</button>`;
+}
+function saveMat(item) {
+  return locked(async () => {
+    const mats = await metaGet("materials", {});
+    item.updated = nowIso(); item.dirty = true; mats[item.id] = { ...item };
+    await metaSet("materials", mats);
+  }).then(() => syncSoon(1500));
+}
+async function viewMaterials(m) {
+  const my = renderSeq;
+  setTop("Materialer", syncConfigured() ? "Delt med holdet" : "", false, PLADS.short);
+  const mats = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const open = openMats(mats);
+  const done = Object.values(mats).filter((x) => !x.kind && !x.deleted && x.done).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+  const row = (x) => `<div class="matrow">
+      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext">${esc(x.text)}<span class="small muted">${x.by ? esc(x.by) + " · " : ""}${fmtDate(x.created)}</span></span></button>
+      <button class="btn danger matdel" data-mdel="${esc(x.id)}" aria-label="Slet">✕</button></div>`;
+  m.innerHTML = `
+    <div class="matadd"><input type="text" id="matText" placeholder="Fx 100 m PVL 3G1,5, clips, skruer …" enterkeyhint="done" autocomplete="off">
+      <button class="btn primary" id="matAdd">Tilføj</button></div>
+    <h2>Mangler (${open.length})</h2>
+    <div class="list">${open.map(row).join("") || `<p class="muted">Intet på listen.</p>`}</div>
+    ${done.length ? `<h2>Afkrydset (${done.length})</h2><div class="list">${done.map(row).join("")}</div>
+      <div class="btnrow"><button class="btn small" id="matClear">Ryd afkrydsede</button></div>` : ""}
+    ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
+  const add = async () => {
+    const t = $("#matText").value.trim(); if (!t) return $("#matText").focus();
+    await saveMat({ id: uid(), text: t, done: false, by: MY_NAME || "", created: nowIso() });
+    await viewMaterials(m); $("#matText").focus();
+  };
+  $("#matAdd").onclick = add;
+  $("#matText").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } };
+  m.querySelectorAll("[data-mtog]").forEach((b) => b.onclick = async () => { const x = mats[b.dataset.mtog]; x.done = !x.done; await saveMat(x); viewMaterials(m); });
+  m.querySelectorAll("[data-mdel]").forEach((b) => b.onclick = async () => { const x = mats[b.dataset.mdel]; x.deleted = true; await saveMat(x); viewMaterials(m); });
+  const c = $("#matClear"); if (c) c.onclick = async () => { if (!(await confirmBox(`Slet ${done.length} afkrydsede linjer?`, "Slet"))) return; for (const x of done) { x.deleted = true; await saveMat(x); } viewMaterials(m); };
+}
+
+/* ---------------- Opgaver (et kort pr. person + fælles) ----------------
+   Gemmes i samme delte liste som materialerne (kind: "task" / "person"), så der ikke skal ændres noget i databasen.
+   Høflighedslås: Morten kan tilføje på alle lister, de andre kun på den fælles. Alle kan krydse alt af. */
+const SHARED = "faelles";
+const DEFAULT_PEOPLE = ["Morten", "Tommy", "Daniel", "Stephan"];
+const normName = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/ph/g, "f").replace(/[^a-zæøå0-9]/g, "");
+const personId = (name) => "person:" + normName(name);
+const isBoss = () => !MY_NAME || normName(MY_NAME) === "morten";
+const canAddTo = (list) => list === SHARED || isBoss();
+const isTask = (x) => x.kind === "task";
+function peopleOf(store) {
+  const out = new Map();
+  DEFAULT_PEOPLE.forEach((n, i) => out.set(personId(n), { id: personId(n), name: n, order: i }));
+  for (const x of Object.values(store)) if (x.kind === "person") {
+    if (x.deleted) out.delete(x.id); else out.set(x.id, { id: x.id, name: x.name, order: out.get(x.id)?.order ?? 100 });
+  }
+  const me = personId(MY_NAME || "");
+  return [...out.values()].sort((a, b) => (b.id === me) - (a.id === me) || a.order - b.order || a.name.localeCompare(b.name, "da"));
+}
+const listName = (store, list) => list === SHARED ? "Fælles" : (peopleOf(store).find((p) => p.id === list)?.name || "Ukendt");
+const tasksIn = (store, list) => Object.values(store).filter((x) => isTask(x) && !x.deleted && x.list === list);
+const openTasks = (store, list) => tasksIn(store, list).filter((x) => !x.done).sort((a, b) => a.created.localeCompare(b.created));
+function fmtWhen(iso) {
+  if (!iso) return ""; const d = new Date(iso), t = d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" });
+  const day = (x) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+  const diff = Math.round((day(new Date()) - day(d)) / 864e5);
+  return diff === 0 ? `i dag ${t}` : diff === 1 ? `i går ${t}` : `${d.getDate()}/${d.getMonth() + 1} ${t}`;
+}
+function tasksCardHtml(store) {
+  const lists = [...peopleOf(store).map((p) => ({ id: p.id, name: p.name })), { id: SHARED, name: "Fælles" }];
+  const me = personId(MY_NAME || "");
+  const total = lists.reduce((n, l) => n + openTasks(store, l.id).length, 0);
+  const rows = lists.map((l) => { const n = openTasks(store, l.id).length;
+    return `<div class="tline${l.id === me ? " me" : ""}"><span>${esc(l.name)}${l.id === me ? " (dig)" : ""}</span><span class="tn ${n ? "has" : ""}">${n}</span></div>`; }).join("");
+  return `<button class="card matcard" data-go="/opgaver"><div class="mattitle"><b>Opgaver</b><span class="count ${total ? "has" : ""}">${total}</span></div><div class="tgrid">${rows}</div></button>`;
+}
+// Deadline (gemmes som ÅÅÅÅ-MM-DD)
+const DAYS = ["søn", "man", "tir", "ons", "tor", "fre", "lør"], MONTHS = ["januar", "februar", "marts", "april", "maj", "juni", "juli", "august", "september", "oktober", "november", "december"];
+const ymd = (d) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
+const parseYmd = (s) => { const [y, m, d] = String(s).split("-").map(Number); return new Date(y, m - 1, d); };
+function fmtDeadline(s) {
+  if (!s) return ""; const d = parseYmd(s), t = new Date(); t.setHours(0, 0, 0, 0);
+  const diff = Math.round((d - t) / 864e5);
+  const rel = diff === 0 ? "i dag" : diff === 1 ? "i morgen" : diff === -1 ? "i går" : `${DAYS[d.getDay()]} ${d.getDate()}/${d.getMonth() + 1}`;
+  return rel;
+}
+const deadlineLate = (x) => x.deadline && !x.done && parseYmd(x.deadline) < new Date(new Date().setHours(0, 0, 0, 0));
+const deadlineSoon = (x) => x.deadline && !x.done && !deadlineLate(x) && (parseYmd(x.deadline) - new Date(new Date().setHours(0, 0, 0, 0))) / 864e5 <= 2;
+// Enkel kalender: store dage, pile til måneder. Svarer med "ÅÅÅÅ-MM-DD", "" (ingen deadline) eller null (annulleret)
+// Én billedknap: uden "capture" viser telefonen selv menuen (Fotobibliotek / Tag billede / Vælg fil). Flere billeder ad gangen er tilladt.
+async function addPhotoFiles(e, busySel, store) {
+  const files = [...(e.target.files || [])]; e.target.value = ""; if (!files.length) return;
+  const busy = $(busySel); if (busy) busy.hidden = false;
+  let ok = 0, kb = 0;
+  for (const f of files) {
+    try { const blob = await compressImage(f); await store(blob); ok++; kb += blob.size / 1024; }
+    catch (err) { console.error(err); toast("Kunne ikke gemme billedet: " + err.message, 4000); }
+  }
+  if (busy) busy.hidden = true;
+  if (ok) toast(ok === 1 ? `Billede gemt (${Math.round(kb)} kB)` : `${ok} billeder gemt`);
+}
+// ISO-ugenummer (dansk standard: uge 1 er ugen med årets første torsdag)
+function isoWeek(dt) {
+  const d = new Date(Date.UTC(dt.getFullYear(), dt.getMonth(), dt.getDate())), wd = d.getUTCDay() || 7;
+  d.setUTCDate(d.getUTCDate() + 4 - wd);
+  return Math.ceil(((d - Date.UTC(d.getUTCFullYear(), 0, 1)) / 864e5 + 1) / 7);
+}
+function pickDate(current, title = "Vælg deadline") {
+  return new Promise((resolve) => {
+    const today = new Date(); today.setHours(0, 0, 0, 0);
+    let view = current ? parseYmd(current) : new Date(today); view.setDate(1);
+    const ov = document.createElement("div"); ov.className = "calov";
+    const done = (v) => { ov.remove(); resolve(v); };
+    const paint = () => {
+      const y = view.getFullYear(), mo = view.getMonth(), first = (new Date(y, mo, 1).getDay() + 6) % 7, n = new Date(y, mo + 1, 0).getDate();
+      let cells = ""; for (let i = 0; i < first; i++) { if (i === 0) cells += `<span class="calwk"><small>uge</small>${isoWeek(new Date(y, mo, 1))}</span>`; cells += `<span></span>`; }
+      for (let d = 1; d <= n; d++) {
+        const dt = new Date(y, mo, d), v = ymd(dt);
+        if ((first + d - 1) % 7 === 0) cells += `<span class="calwk"><small>uge</small>${isoWeek(dt)}</span>`;
+        cells += `<button class="calday${v === current ? " sel" : ""}${dt.getTime() === today.getTime() ? " today" : ""}${dt < today ? " past" : ""}" data-d="${v}">${d}</button>`;
+      }
+      ov.innerHTML = `<div class="calbox"><div class="calhead"><b>${esc(title)}</b><button class="btn small" data-x>✕</button></div>
+        <div class="calnav"><button class="calarrow" data-m="-1" aria-label="Forrige måned">‹</button><b>${MONTHS[mo]} ${y}</b><button class="calarrow" data-m="1" aria-label="Næste måned">›</button></div>
+        <div class="calgrid calwd"><span></span><span>man</span><span>tir</span><span>ons</span><span>tor</span><span>fre</span><span>lør</span><span>søn</span></div>
+        <div class="calgrid">${cells}</div>
+        <div class="btnrow">${current ? `<button class="btn small" data-none>Ingen deadline</button>` : ""}<button class="btn small" data-today>I dag</button></div></div>`;
+    };
+    ov.onclick = (e) => {
+      const t = e.target;
+      if (t === ov || t.closest("[data-x]")) return done(null);
+      const m = t.closest("[data-m]"); if (m) { view.setMonth(view.getMonth() + Number(m.dataset.m)); return paint(); }
+      const d = t.closest("[data-d]"); if (d) return done(d.dataset.d);
+      if (t.closest("[data-none]")) return done("");
+      if (t.closest("[data-today]")) return done(ymd(today));
+    };
+    paint(); document.body.appendChild(ov);
+  });
+}
+const canEditTask = (x) => isBoss() || (x.by && normName(x.by) === normName(MY_NAME));
+function taskRow(x) {
+  // Den grå linje: kun deadline (og hvem der krydsede af) – hvem/hvornår den blev oprettet, står inde i opgaven
+  const parts = [];
+  if (x.done) parts.push(`✓ ${esc(x.doneBy || "?")}, ${fmtWhen(x.doneAt)}`);
+  if (x.deadline && !x.done) parts.push(`<span class="dl${deadlineLate(x) ? " late" : deadlineSoon(x) ? " soon" : ""}">⏰ Deadline ${esc(fmtDeadline(x.deadline))}</span>`);
+  if (x.isExtra && !x.extraId) parts.push(`<span class="xtag">Ekstraarbejde</span>`);
+  if ((x.note || "").trim()) parts.push("📝"); if ((x.photos || []).length) parts.push(`📷 ${x.photos.length}`); if (x.extraId) parts.push("➜ ekstraarbejde");
+  const meta = parts.join(" · "), extra = "";
+  // Kun firkanten krydser af – teksten åbner opgaven
+  return `<div class="trow ${x.done ? "done" : ""}">
+    <button class="tbox" data-ttog="${esc(x.id)}" aria-label="${x.done ? "Fjern flueben" : "Kryds af"}"><span class="box">${x.done ? "✓" : ""}</span></button>
+    <button class="ttext" data-topen="${esc(x.id)}"><span class="mattext">${esc(x.text)}${meta ? `<span class="small muted">${meta}${extra}</span>` : ""}</span><span class="chev">›</span></button></div>`;
+}
+// Opret ekstraarbejde ud fra en opgave (opgaven bliver stående; sedlen lever sit eget liv)
+async function taskToExtra(x, hours = "") {
+  const st = await metaGet("materials", {}), d = x.doneAt ? new Date(x.doneAt) : new Date();
+  const photos = [];
+  for (const pid of x.photos || []) { const p = await getPhoto(pid); if (!p) continue; const np = uid(); await dbPut("photos", { id: np, reg: "extra:", blob: p.blob, created: nowIso() }); photos.push(np); }
+  const ex = { id: uid(), kind: "extra", nr: nextExtraNr(st), title: x.text, when: `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`, desc: x.note || "", mats: "", hours,
+    photos, by: MY_NAME || "", who: x.doneBy || MY_NAME || "", created: nowIso(), fromTask: x.id };
+  await saveMat(ex); x.extraId = ex.id; await saveMat(x);
+  return ex;
+}
+// Lille vindue: "Hvor mange timer?" – svarer med tekst, "" (spring over) eller null (fortryd)
+function askHours(title) {
+  return new Promise((resolve) => {
+    const ov = document.createElement("div"); ov.className = "calov";
+    ov.innerHTML = `<div class="calbox"><div class="calhead"><b>Ekstraarbejde</b></div>
+      <div class="small muted" style="margin-bottom:8px">${esc(title)}</div>
+      <label class="lbl" for="ahIn">Hvor mange timer har du brugt?</label>
+      <input type="text" id="ahIn" inputmode="decimal" placeholder="Fx 1,5" autocomplete="off">
+      <div class="btnrow"><button class="btn primary" data-ok>Gem og kryds af</button></div>
+      <div class="btnrow"><button class="btn small" data-skip>Ved ikke – udfyld senere</button><button class="btn small" data-no>Fortryd</button></div></div>`;
+    const done = (v) => { ov.remove(); resolve(v); };
+    ov.onclick = (e) => {
+      if (e.target.closest("[data-ok]")) { const v = $("#ahIn").value.trim(); if (!v) return $("#ahIn").focus(); return done(v); }
+      if (e.target.closest("[data-skip]")) return done("");
+      if (e.target.closest("[data-no]") || e.target === ov) return done(null);
+    };
+    document.body.appendChild(ov); setTimeout(() => $("#ahIn").focus(), 50);
+    $("#ahIn").onkeydown = (e) => { if (e.key === "Enter") ov.querySelector("[data-ok]").click(); };
+  });
+}
+// Kryds af / fjern flueben. Er opgaven ekstraarbejde, spørges om timer, og sedlen oprettes automatisk.
+async function toggleTaskDone(x) {
+  if (!x.done && x.isExtra && !x.extraId) {
+    const h = await askHours(x.text); if (h === null) return false;
+    x.done = true; x.doneBy = MY_NAME || ""; x.doneAt = nowIso(); await saveMat(x);
+    const ex = await taskToExtra(x, h);
+    toast(`Krydset af og lagt i ekstraarbejde nr. ${ex.nr}${h ? "" : " – timer mangler"}`, 3500);
+    return true;
+  }
+  x.done = !x.done;
+  if (x.done) { x.doneBy = MY_NAME || ""; x.doneAt = nowIso(); } else { x.doneBy = ""; x.doneAt = ""; }
+  await saveMat(x); return true;
+}
+function bindTaskRows(m, store, rerender) {
+  m.querySelectorAll("[data-ttog]").forEach((b) => b.onclick = async () => {
+    const x = store[b.dataset.ttog]; if (await toggleTaskDone(x)) rerender();
+  });
+  m.querySelectorAll("[data-topen]").forEach((b) => b.onclick = () => { taskBack = location.hash.slice(1) || "/opgaver"; go("/opgaver/t/" + encodeURIComponent(b.dataset.topen)); });
+}
+// Opgaver: Mine · Fælles · Alle i stedet for et kort pr. person
+let taskSeg = null;
+async function viewTasks(m) {
+  const my = renderSeq;
+  setTop("Opgaver", syncConfigured() ? "Delt med holdet" : "", false, PLADS.short);
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const people = peopleOf(store), me = personId(MY_NAME || ""), meIsPerson = people.some((p) => p.id === me);
+  if (!taskSeg) taskSeg = meIsPerson ? "mine" : "alle";
+  if (taskSeg === "mine" && !meIsPerson) taskSeg = "alle";
+  const lists = [...people.map((p) => ({ id: p.id, name: p.name })), { id: SHARED, name: "Fælles" }];
+  const openN = (id) => tasksIn(store, id).filter((x) => !x.done).length;
+  const segs = [...(meIsPerson ? [["mine", "Mine", openN(me)]] : []), ["faelles", "Fælles", openN(SHARED)], ["alle", "Alle", lists.reduce((n, l) => n + openN(l.id), 0)]];
+  const sorted = (id) => tasksIn(store, id).sort((a, b) => (a.done - b.done) || (a.deadline || "9").localeCompare(b.deadline || "9") || a.created.localeCompare(b.created));
+  const addList = taskSeg === "mine" ? me : taskSeg === "faelles" ? SHARED : null;
+  let h = `<div class="seg" role="tablist">${segs.map(([k, l, n]) => `<button role="tab" class="${taskSeg === k ? "on" : ""}" data-seg="${k}">${l}${n ? ` <i>${n}</i>` : ""}</button>`).join("")}</div>`;
+  if (addList && canAddTo(addList)) h += `<div class="matadd"><input type="text" id="tText" placeholder="Ny opgave${addList === SHARED ? " til Fælles" : ""} …" enterkeyhint="done" autocomplete="off"><button class="btn primary" id="tAdd">Tilføj</button></div>`;
+  if (taskSeg === "alle") {
+    for (const l of lists) {
+      const all = sorted(l.id); if (!all.length && l.id !== SHARED) continue;
+      h += `<div class="tsec${l.id === me ? " me" : ""}"><button class="thead" data-go="/opgaver/${encodeURIComponent(l.id)}"><b>${esc(l.name)}${l.id === me ? " (dig)" : ""}</b><span class="small muted">${openN(l.id)} åbne · åbn ›</span></button>
+        <div class="list">${all.map(taskRow).join("") || `<p class="muted small" style="margin:4px 2px">Ingen opgaver.</p>`}</div></div>`;
+    }
+  } else {
+    const all = sorted(addList);
+    h += `<div class="list">${all.map(taskRow).join("") || `<p class="muted">Ingen opgaver her.</p>`}</div>`;
+    if (taskSeg === "mine" && !isBoss()) h += `<p class="small muted">Morten lægger dine opgaver her. Du kan krydse af, når de er udført.</p>`;
+  }
+  if (isBoss()) h += `<div class="btnrow" style="margin-top:16px"><button class="btn" id="tPaste">📋 Indsæt opgaver</button><button class="btn" id="tPerson">+ Tilføj person</button></div>`;
+  if (syncConfigured()) h += `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>`;
+  m.innerHTML = h;
+  bindTaskRows(m, store, () => viewTasks(m));
+  m.querySelectorAll("[data-seg]").forEach((b) => b.onclick = () => { taskSeg = b.dataset.seg; viewTasks(m); });
+  const ta = $("#tAdd"); if (ta) {
+    const doAdd = async () => { const t = $("#tText").value.trim(); if (!t) return $("#tText").focus();
+      await saveMat({ id: uid(), kind: "task", list: addList, text: t, done: false, by: MY_NAME || "", created: nowIso() }); await viewTasks(m); $("#tText").focus(); };
+    ta.onclick = doAdd; $("#tText").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } };
+  }
+  const tp = $("#tPaste"); if (tp) tp.onclick = () => go("/opgaver/indsaet");
+  const pe = $("#tPerson"); if (pe) pe.onclick = async () => {
+    const n = (prompt("Navn på den nye person") || "").trim(); if (!n) return;
+    const id = personId(n); if (lists.some((l) => l.id === id)) return toast(`${n} findes allerede`);
+    await saveMat({ id, kind: "person", name: n, created: nowIso() }); viewTasks(m);
+  };
+}
+async function viewTaskList(m, list) {
+  const my = renderSeq;
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const name = listName(store, list);
+  setTop(name === "Fælles" ? "Fælles opgaver" : `Opgaver – ${name}`, syncConfigured() ? "Delt med holdet" : "");
+  const open = openTasks(store, list);
+  const done = tasksIn(store, list).filter((x) => x.done).sort((a, b) => (b.doneAt || "").localeCompare(a.doneAt || ""));
+  const add = canAddTo(list);
+  m.innerHTML = `${add ? `<div class="matadd"><input type="text" id="tText" placeholder="Ny opgave …" enterkeyhint="done" autocomplete="off">
+      <button class="btn primary" id="tAdd">Tilføj</button></div>` : `<p class="small muted">Morten lægger opgaverne her. Du kan krydse af, når de er udført.</p>`}
+    <h2>Opgaver (${open.length} åbne${done.length ? `, ${done.length} udført` : ""})</h2>
+    <div class="list">${tasksIn(store, list).sort((a, b) => a.created.localeCompare(b.created)).map(taskRow).join("") || `<p class="muted">Ingen opgaver.</p>`}</div>
+    ${done.length && isBoss() ? `<div class="btnrow"><button class="btn small" id="tClear">Ryd udførte (${done.length})</button></div>` : ""}
+    ${isBoss() && list !== SHARED && !DEFAULT_PEOPLE.some((n) => personId(n) === list) ? `<div class="btnrow"><button class="btn small danger" id="tRmPerson">Fjern ${esc(name)} fra opgaver</button></div>` : ""}
+    ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
+  const rer = () => viewTaskList(m, list);
+  bindTaskRows(m, store, rer);
+  if (add) {
+    const doAdd = async () => {
+      const t = $("#tText").value.trim(); if (!t) return $("#tText").focus();
+      await saveMat({ id: uid(), kind: "task", list, text: t, done: false, by: MY_NAME || "", created: nowIso() });
+      await rer(); $("#tText").focus();
+    };
+    $("#tAdd").onclick = doAdd;
+    $("#tText").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } };
+  }
+  const c = $("#tClear"); if (c) c.onclick = async () => { if (!(await confirmBox(`Slet ${done.length} udførte opgaver?`, "Slet"))) return; for (const x of done) { x.deleted = true; await saveMat(x); } rer(); };
+  const rp = $("#tRmPerson"); if (rp) rp.onclick = async () => {
+    if (!(await confirmBox(`Fjern ${name}? ${open.length ? `De ${open.length} åbne opgaver flyttes til Fælles.` : ""}`, "Fjern"))) return;
+    for (const x of open) { x.list = SHARED; await saveMat(x); }
+    await saveMat({ ...(store[list] || { id: list, kind: "person", name, created: nowIso() }), deleted: true }); go("/opgaver");
+  };
+}
+/* ---------- Én opgave: overskrift + evt. beskrivelse og billeder ---------- */
+let taskBack = "/opgaver";
+async function viewTask(m, id) {
+  const my = renderSeq;
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const x = store[id];
+  if (!x || x.deleted) { setTop("Opgave"); m.innerHTML = `<p class="muted">Opgaven findes ikke længere.</p>`; return; }
+  x.photos = x.photos || [];
+  const edit = canEditTask(x);
+  setTop("Opgave", listName(store, x.list));
+  const lists = [...peopleOf(store).map((p) => ({ id: p.id, name: p.name })), { id: SHARED, name: "Fælles" }];
+  m.innerHTML = `
+    ${edit ? `<textarea id="tTitle" class="ttitle" rows="2">${esc(x.text)}</textarea>` : `<h1 class="ttitle ro">${esc(x.text)}</h1>`}
+    <div class="small muted" style="margin:2px 2px 10px">${x.by ? `Lagt ind af ${esc(x.by)} · ` : ""}${fmtWhen(x.created)}</div>
+    <button class="check ${x.done ? "on done" : ""}" id="tDone"><span class="box">${x.done ? "✓" : ""}</span><span>${x.done ? `Udført – ${esc(x.doneBy || "?")}, ${fmtWhen(x.doneAt)}` : "Ikke udført – tryk når den er lavet"}</span></button>
+    ${edit && !x.extraId ? `<button class="check ${x.isExtra ? "on" : ""}" id="tIsExtra" style="margin-top:8px"><span class="box">${x.isExtra ? "✓" : ""}</span><span>Det er ekstraarbejde<span class="small muted" style="display:block;font-weight:400">Når den krydses af, spørger appen om timer og lægger den i ekstraarbejde</span></span></button>` : ""}
+    <div class="btnrow">${x.extraId && store[x.extraId] && !store[x.extraId].deleted
+      ? `<button class="btn" data-go="/ekstra/${encodeURIComponent(x.extraId)}">➜ Overført til ekstraarbejde nr. ${esc(store[x.extraId].nr)} – åbn</button>`
+      : `<button class="btn" id="tToExtra">➜ Overfør til ekstraarbejde</button>`}</div>
+    <label class="lbl">Deadline</label>
+    ${edit ? `<button class="btn dlbtn${deadlineLate(x) ? " late" : ""}" id="tDl">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))}) – tryk for at ændre` : "＋ Vælg deadline (valgfri)"}</button>`
+      : `<div class="small">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))})` : "Ingen deadline"}</div>`}
+    <label class="lbl" for="tNote">Beskrivelse / mere info</label>
+    <textarea id="tNote" rows="4" placeholder="Fx hvor, hvad der skal bruges, hvem man skal tale med …">${esc(x.note || "")}</textarea>
+    <label class="lbl">Billeder (${x.photos.length})</label>
+    <div class="thumbs" id="tThumbs"></div>
+    <div class="btnrow"><button class="btn yellow" id="tAddPhoto">＋ Billede</button></div>
+    <input type="file" id="tFile" accept="image/*" multiple hidden>
+    <div id="tBusy" class="small" hidden><span class="spinner"></span> Komprimerer billede …</div>
+    ${isBoss() ? `<label class="lbl" for="tList">Liste</label><select id="tList">${lists.map((l) => `<option value="${esc(l.id)}"${l.id === x.list ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>` : ""}
+    <div class="btnrow" style="margin-top:18px"><button class="btn primary" id="tBack">Færdig</button></div>
+    ${edit ? `<div class="btnrow"><button class="btn danger small" id="tDel">Slet opgaven</button></div>` : ""}
+    <p class="small muted">Gemmes automatisk${syncConfigured() ? " og deles med holdet" : ""}.</p>`;
+  let t = null;
+  const save = () => { clearTimeout(t); return saveMat(x); };
+  const saveSoon = () => { clearTimeout(t); t = setTimeout(save, 700); };
+  const ti = $("#tTitle"); if (ti) ti.oninput = () => { const v = ti.value.replace(/\s+/g, " ").trim(); if (v) { x.text = v; saveSoon(); } };
+  $("#tNote").oninput = (e) => { x.note = e.target.value; saveSoon(); };
+  $("#tDone").onclick = async () => { await save(); if (await toggleTaskDone(x)) viewTask(m, id); };
+  const tx = $("#tIsExtra"); if (tx) tx.onclick = async () => { x.isExtra = !x.isExtra; await save(); viewTask(m, id); };
+  const dlb = $("#tDl"); if (dlb) dlb.onclick = async () => {
+    const v = await pickDate(x.deadline || ""); if (v === null) return;
+    x.deadline = v; await save(); viewTask(m, id);
+  };
+  const te = $("#tToExtra"); if (te) te.onclick = async () => {
+    if (!(await confirmBox(`Opret ekstraarbejde ud fra "${x.text}"? Opgaven bliver stående her.`, "Overfør"))) return;
+    await save(); const ex = await taskToExtra(x);
+    toast(`Overført som ekstraarbejde nr. ${ex.nr} – udfyld timer og materialer`); go("/ekstra/" + encodeURIComponent(ex.id));
+  };
+  const tl = $("#tList"); if (tl) tl.onchange = async () => { x.list = tl.value; await save(); setTop("Opgave", listName(store, x.list)); toast(`Flyttet til ${listName(store, x.list)}`); };
+  const thumbs = async () => {
+    const box = $("#tThumbs"); if (!box) return; box.innerHTML = "";
+    box.previousElementSibling.textContent = `Billeder (${x.photos.length})`;
+    for (const pid of x.photos) {
+      const p = await getPhoto(pid); const b = document.createElement("button");
+      if (!p) { b.innerHTML = `<span class="small muted">Billedet hentes, når der er dækning</span>`; box.appendChild(b); continue; }
+      const url = URL.createObjectURL(p.blob); b.innerHTML = `<img src="${url}" alt="Billede">`;
+      b.onclick = () => openPhoto(pid, url, async () => { x.photos = x.photos.filter((q) => q !== pid); await dbDel("photos", pid); await save(); thumbs(); });
+      box.appendChild(b);
+    }
+  };
+  thumbs();
+  $("#tAddPhoto").onclick = () => $("#tFile").click();
+  $("#tFile").onchange = (e) => addPhotoFiles(e, "#tBusy", async (blob) => { const pid = uid(); await dbPut("photos", { id: pid, reg: "task:" + x.id, blob, created: nowIso() }); x.photos.push(pid); await save(); await thumbs(); });
+  $("#tBack").onclick = async () => { await save(); location.replace("#" + taskBack); };
+  const del = $("#tDel"); if (del) del.onclick = async () => {
+    if (!(await confirmBox(`Slet opgaven "${x.text}"?`, "Slet"))) return;
+    x.deleted = true; await save(); location.replace("#" + taskBack);
+  };
+}
+/* Indsæt opgaver: linjer som "Tommy: hjælp Daniel i kælderen". En linje med kun "Tommy:" gælder for linjerne under. */
+function parseTaskText(text, people) {
+  const byNorm = new Map(people.map((p) => [normName(p.name), p]));
+  const shared = new Set(["faelles", "fælles", "alle", "faelleslisten", "fælleslisten"]);
+  const items = []; let cur = null;
+  for (let raw of String(text).split(/\r?\n/)) {
+    const clean = raw.replace(/\*\*|__|`/g, "");
+    const bullet = /^\s*(?:[-•*–·]|\d+[.)])\s+/.test(clean);
+    let line = clean.replace(/^\s*(?:[-•*–·]|\d+[.)])\s+/, "").trim();
+    if (!line) continue;
+    if (!bullet) cur = null; // en overskrift ("Daniel:") gælder kun for punkt-linjerne lige under den
+    const mm = line.match(/^([A-Za-zÆØÅæøåÉé .'-]{2,30}?)\s*:\s*(.*)$/);
+    if (mm && mm[1].trim().split(/\s+/).length <= 3) {
+      const n = mm[1].trim(), key = normName(n);
+      const target = shared.has(key) ? { list: SHARED, name: "Fælles" } : byNorm.get(key) ? { list: byNorm.get(key).id, name: byNorm.get(key).name } : { list: personId(n), name: n[0].toUpperCase() + n.slice(1), isNew: true };
+      if (!mm[2].trim()) { cur = target; continue; }
+      items.push({ ...target, text: mm[2].trim() }); continue;
+    }
+    items.push({ ...(cur || { list: SHARED, name: "Fælles" }), text: line });
+  }
+  return items;
+}
+async function viewTaskPaste(m) {
+  const my = renderSeq;
+  setTop("Indsæt opgaver", "Fx kopieret fra Claude");
+  const store = await metaGet("materials", {});
+  if (my !== renderSeq) return;
+  const people = peopleOf(store);
+  m.innerHTML = `<div class="card small">Én opgave pr. linje, med navnet foran: <b>Tommy: hjælp Daniel i kælderen</b>. Linjer uden navn lægges på Fælles.</div>
+    <div class="btnrow"><button class="btn" id="tpClip">📋 Sæt ind fra udklipsholder</button></div>
+    <textarea id="tpText" rows="7" placeholder="Tommy: Hjælp Daniel i kælderen&#10;Stephan: Lav dørtelefon hos beboer i B1&#10;Morten: Lav SKS-test i blok K"></textarea>
+    <div id="tpPrev"></div>
+    <div class="btnrow"><button class="btn primary" id="tpAdd" disabled>Tilføj</button></div>`;
+  const prev = () => {
+    const items = parseTaskText($("#tpText").value, people);
+    const groups = new Map(); for (const it of items) { if (!groups.has(it.list)) groups.set(it.list, { ...it, tasks: [] }); groups.get(it.list).tasks.push(it.text); }
+    $("#tpPrev").innerHTML = items.length ? [...groups.values()].map((g) => `<div class="card"><b>${esc(g.name)}</b>${g.isNew ? ` <span class="badge b-afv">ny person</span>` : ""}
+      ${g.tasks.map((t) => `<div class="matline">• ${esc(t)}</div>`).join("")}</div>`).join("") : "";
+    $("#tpAdd").disabled = !items.length;
+    $("#tpAdd").textContent = items.length ? `Tilføj ${items.length} opgave${items.length > 1 ? "r" : ""}` : "Tilføj";
+    return items;
+  };
+  $("#tpText").oninput = prev;
+  $("#tpClip").onclick = async () => {
+    try { const t = await navigator.clipboard.readText(); if (!t) return toast("Udklipsholderen er tom"); $("#tpText").value = t; prev(); }
+    catch { toast("Tryk i feltet og vælg Sæt ind"); $("#tpText").focus(); }
+  };
+  $("#tpAdd").onclick = async () => {
+    const items = prev(); if (!items.length) return;
+    const now = nowIso();
+    for (const it of items) if (it.isNew && !store[it.list]) { await saveMat({ id: it.list, kind: "person", name: it.name, created: now }); store[it.list] = { id: it.list }; }
+    for (const it of items) await saveMat({ id: uid(), kind: "task", list: it.list, text: it.text, done: false, by: MY_NAME || "", created: nowIso() });
+    toast(`${items.length} opgave${items.length > 1 ? "r" : ""} tilføjet`);
+    go("/opgaver");
+  };
+}
+
+async function backupNudge() {
+  if (!REGS.size || (syncConfigured() && SESSION)) return "";
+  const last = await metaGet("lastBackup", null);
+  const days = last ? (Date.now() - new Date(last)) / 864e5 : 999;
+  if (days < 7) return "";
+  return `<div style="margin-top:8px">⚠️ ${last ? `Sidste backup: ${fmtDate(last)}.` : "Der er ikke taget backup endnu."} Tag en backup under Menu, så data også findes uden for telefonen.</div>`;
+}
+
+/* ---------------- Opgang ---------------- */
+async function viewOpgang(m, opgId) {
+  const o = OPG.get(opgId);
+  setTop(opgLabel(opgId), "Vælg etage", true, `${PLADS.short} › Bygning ${o.b}`);
+  addRecent("o", opgId);
+  let h = `<div class="btnrow"><button class="btn small" data-go="/ov/${encodeURIComponent(opgId)}">Overblik</button>
+    <button class="btn small" data-draw="${ovImg(o.b)}" data-dtitle="Oversigtsplan ${o.b}">Oversigtsplan</button></div><div class="list">`;
+  for (const f of o.floors) {
+    const us = unitsOn(opgId, f);
+    const s = statsUnits(us.filter((u) => primaryFloor(u) === f));
+    const nb = us.filter((u) => u.real).length;
+    h += `<button class="row" data-go="/o/${encodeURIComponent(opgId)}/e/${encodeURIComponent(f)}">
+      <div class="main"><div class="name">${esc(f)}</div><div class="sub">${nb ? `${nb} boliger` : "Ingen boliger på tegningerne"}${plansFor(opgId, f).some((p) => !p.k) ? " · 📐 etageplan" : ""}${plansFor(opgId, f).some((p) => p.k === "faelles") ? " · 👥 fællesrum" : ""}${plansFor(opgId, f).some((p) => p.k === "brand") ? " · 🔥 brandplan" : ""}${s.n ? ` · ${s.n} dåser` : ""}${f === "Tag" && TAG[opgId] ? " · har tagnoter" : ""}</div></div>
+      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`;
+  }
+  h += `</div>${tagNoteHtml(opgId)}`;
+  m.innerHTML = h;
+  bindTagNote(opgId);
+}
+function tagNoteHtml(opgId) {
+  return `<label class="lbl" for="tagNote">Noter om tag – ${esc(opgId)}</label>
+    <textarea id="tagNote" rows="4" placeholder="Fx gennemføringer, rør til solceller, ventilation …">${esc(TAG[opgId] || "")}</textarea>
+    <div class="small muted" id="tagSaved">Gemmes automatisk</div>`;
+}
+function bindTagNote(opgId) {
+  const t = $("#tagNote"); if (!t) return;
+  let tm;
+  t.oninput = () => { clearTimeout(tm); tm = setTimeout(async () => { TAG[opgId] = t.value; await metaSet("tag", TAG); markMetaDirty("tag:" + opgId); $("#tagSaved").textContent = "Gemt " + new Date().toLocaleTimeString("da-DK"); }, 400); };
+}
+
+/* ---------------- Etage ---------------- */
+async function viewFloor(m, opgId, floor) {
+  setTop(floor, "Vælg bolig", true, `${OPG.get(opgId)?.b || ""} › ${opgId}`);
+  lastFloor[opgId] = floor;
+  const us = unitsOn(opgId, floor);
+  const pl = plansFor(opgId, floor);
+  let h = pl.length
+    ? `<div class="list" style="margin-bottom:14px">${pl.map((p) => drawBtn("btn", `${planIcon(p)} ${esc(p.s)}`, planDraw(p), { opg: opgId, floor })).join("")}</div>`
+    : `<p class="small muted">Ingen etageplan for denne etage i appen endnu.</p>`;
+  h += `<div class="list">`;
+  for (const u of us) {
+    const s = stats(regsOf(u.id));
+    const span = u.f.length > 1 && primaryFloor(u) !== floor ? ` · (registreres samlet, start ${primaryFloor(u)})` : "";
+    h += `<button class="row" data-go="/u/${encodeURIComponent(u.id)}">
+      <div class="main"><div class="name">${esc(unitName(u))} ${u.erhverv ? `<span class="badge">erhverv</span>` : isProposed(u) ? `<span class="badge b-prop">foreslået</span>` : ""}</div>
+      <div class="sub">${u.real ? `Side ${esc(u.id)} · ${esc(u.k)}${span}` : "Uden boligtegning"}</div></div>
+      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`;
+  }
+  h += `</div>`;
+  if (floor === "Tag") h += tagNoteHtml(opgId);
+  m.innerHTML = h;
+  if (floor === "Tag") bindTagNote(opgId);
+}
+
+/* ---------------- Bolig ---------------- */
+async function viewUnit(m, unitId) {
+  const u = UNITS.get(unitId);
+  setTop(unitName(u), u.real ? `Side ${u.id} · ${u.k}` : "", true, `${u.b} › ${u.o} › ${u.f.join(", ")}`);
+  if (u.real) addRecent("u", unitId);
+  const regs = regsOf(unitId);
+  let h = `<div class="btnrow"><button class="btn primary" data-go="/d/new/${encodeURIComponent(unitId)}">＋ Ny registrering</button></div>
+    ${drawBtn("uthumb", `<canvas id="uThumb"></canvas><span class="uthumbtxt">Tryk for stor tegning · zoom og mål</span>`, unitDraw(u), { unit: u.id })}${elUnitHtml(u)}`;
+  if (u.erhverv) h += `<div class="card small">Boligen er udgået i den nye revision af tegningerne (N930 rev. 1). Arealet er nu erhverv – tegningen herover er erhvervstegningen (N932 side K3-13).</div>`;
+  if (u.real) {
+    h += `<div class="card"><div><b>Navn:</b> ${esc(unitName(u))} ${isProposed(u) ? `<span class="badge b-prop">foreslået</span>` : ""}</div>
+      <div class="small muted">Tegningen viser ikke tv./th. – tjek på stedet og ret navnet hvis det er forkert.</div>
+      <div class="btnrow"><button class="btn small" id="uRename">Ret navn</button>${isProposed(u) ? `<button class="btn small" id="uConfirm">Navnet er rigtigt</button>` : ""}</div>
+      <div id="renameBox" hidden><input type="text" id="uName" value="${esc(unitName(u))}" autocomplete="off">
+      <div class="btnrow"><button class="btn primary small" id="uSave">Gem navn</button><button class="btn small" id="uReset">Brug forslag (${esc(u.n)})</button></div></div></div>`;
+  }
+  if (u.f.includes("Tag")) h += tagNoteHtml(u.o);
+  h += `<h2>Registreringer (${regs.length})</h2>`;
+  if (!regs.length) h += `<p class="muted">Ingen registreringer endnu.</p>`;
+  h += `<div class="list">`;
+  regs.forEach((r, i) => {
+    h += `<button class="row" data-go="/d/${encodeURIComponent(r.id)}"><div class="main">
+      <div class="name">Registrering ${i + 1} · ${esc(typeLabel(r))}</div>
+      <div class="sub">${esc(r.room || "Intet rum angivet")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"}${r.by ? ` · ${esc(r.by)}` : ""}</div>
+      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : `<span class="badge b-ok">Dåse OK</span>`}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : `<span class="badge b-ok">Rør/udsp. OK</span>`}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${daluxBadge(r)}</div>
+      </div><span class="chev">›</span></button>`;
+  });
+  h += `</div>`;
+  m.innerHTML = h;
+  paintUnitThumb(unitDraw(u).src);
+  if (u.real && EL[u.id] && EL[u.id].pub) elThumb($("#elThumb"), elSrc(u.id, "pub"));
+  if (u.f.includes("Tag")) bindTagNote(u.o);
+  if (u.real) {
+    $("#uRename").onclick = () => { $("#renameBox").hidden = false; $("#uName").focus(); };
+    const c = $("#uConfirm"); if (c) c.onclick = async () => { CONFIRMED[u.id] = true; await metaSet("confirmed", CONFIRMED); markMetaDirty("conf:" + u.id); render(); };
+    $("#uSave").onclick = async () => {
+      const v = $("#uName").value.trim();
+      if (!v) return toast("Skriv et navn");
+      if (v === u.n) { delete NAMES[u.id]; CONFIRMED[u.id] = true; } else NAMES[u.id] = v;
+      await metaSet("names", NAMES); await metaSet("confirmed", CONFIRMED); markMetaDirty("name:" + u.id); markMetaDirty("conf:" + u.id); toast("Navn gemt"); render();
+    };
+    $("#uReset").onclick = async () => { delete NAMES[u.id]; delete CONFIRMED[u.id]; await metaSet("names", NAMES); await metaSet("confirmed", CONFIRMED); markMetaDirty("name:" + u.id); markMetaDirty("conf:" + u.id); render(); };
+  }
+}
+
+// Lille udgave af boligtegningen på boligsiden (kun selve planen, uden titelfelt)
+async function paintUnitThumb(src) {
+  const c = $("#uThumb"); if (!c) return;
+  const img = new Image(); img.src = src;
+  try { await img.decode(); } catch { c.parentElement.querySelector(".uthumbtxt").textContent = "📐 Tegning – tryk for at åbne"; c.remove(); return; }
+  if (!c.isConnected) return;
+  const f = window.SP2_FIT && window.SP2_FIT[src.split("/").pop().replace(".png", "")];
+  const w = img.naturalWidth, h = img.naturalHeight;
+  const [sx, sy, sw, sh] = f ? [f[0] * w, f[1] * h, (f[2] - f[0]) * w, (f[3] - f[1]) * h] : [0, 0, w, h];
+  const cw = c.parentElement.clientWidth || 360, dpr = Math.min(window.devicePixelRatio || 1, 3);
+  const ch = Math.min(cw * sh / sw, 520);
+  const k = Math.min(cw / sw, ch / sh);
+  c.width = Math.round(cw * dpr); c.height = Math.round(ch * dpr); c.style.height = ch + "px";
+  // nedskaler i trin for skarp linjegrafik
+  let srcCv = img, ssx = sx, ssy = sy, ssw = sw, ssh = sh;
+  while (ssw / 2 > sw * k * dpr * 1.2) {
+    const t = document.createElement("canvas"); t.width = Math.round(ssw / 2); t.height = Math.round(ssh / 2);
+    const tx = t.getContext("2d"); tx.imageSmoothingQuality = "high"; tx.drawImage(srcCv, ssx, ssy, ssw, ssh, 0, 0, t.width, t.height);
+    srcCv = t; ssx = 0; ssy = 0; ssw = t.width; ssh = t.height;
+  }
+  const x = c.getContext("2d"); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  x.imageSmoothingQuality = "high";
+  const dw = sw * k * dpr, dh = sh * k * dpr;
+  x.drawImage(srcCv, ssx, ssy, ssw, ssh, (c.width - dw) / 2, (c.height - dh) / 2, dw, dh);
+}
+
+/* ---------------- Dåse (registrering) ---------------- */
+let draft = null; // registrering under redigering
+function blankReg(unitId) {
+  const u = UNITS.get(unitId);
+  return { id: uid(), unit: unitId, opg: u.o, floor: u.f[0], type: "", types: [], typeOther: "", room: "", devBox: false, devBoxNote: "", devPipe: false, devPipeNote: "", devOther: false, devOtherNote: "", photos: [], by: MY_NAME || "", created: nowIso(), updated: nowIso(), saved: false };
+}
+const regHasContent = (r) => r.types.length || r.room.trim() || r.devBox || r.devPipe || r.devOther || r.devBoxNote.trim() || r.devPipeNote.trim() || r.devOtherNote.trim() || r.photos.length;
+async function saveDraft() {
+  if (!draft) return;
+  if (!draft.saved && !regHasContent(draft)) return;
+  draft.updated = nowIso(); draft.saved = true;
+  draft.type = draft.types.join(", "); // læsbar tekst til ældre versioner/backup
+  const copy = { ...draft, photos: [...draft.photos], types: [...draft.types], dirty: true };
+  REGS.set(copy.id, copy);
+  await dbPut("regs", copy);
+  syncSoon();
+  const p = parseRoute();
+  if (p[0] === "d" && p[1] === "new") history.replaceState(null, "", "#/d/" + encodeURIComponent(draft.id));
+}
+let saveT;
+function saveSoon() { clearTimeout(saveT); saveT = setTimeout(saveDraft, 300); }
+
+async function viewReg(m, idOrNew, unitArg) {
+  if (idOrNew === "new") {
+    if (!UNITS.has(unitArg)) return go("/");
+    if (!draft || draft.unit !== unitArg || draft.saved) draft = blankReg(unitArg);
+  } else {
+    const r = REGS.get(idOrNew);
+    if (!r) { m.innerHTML = `<div class="card">Registreringen findes ikke (måske slettet).</div>`; return; }
+    if (!draft || draft.id !== r.id) { normReg(r); draft = { ...r, photos: [...r.photos], types: [...r.types] }; }
+  }
+  const r = draft, u = UNITS.get(r.unit);
+  const idx = regsOf(u.id).findIndex((x) => x.id === r.id);
+  setTop(`${u.o} · ${unitName(u)}`, idx >= 0 ? `Registrering ${idx + 1}` : "Ny registrering");
+  const rooms = [...new Set(["Alle rum", ...u.r, ...DEFAULT_ROOMS, ...regsOf(u.id).map((x) => x.room).filter(Boolean)])];
+  const dst = r.saved ? daluxState(r) : "new";
+  m.innerHTML = `
+    ${dst !== "new" ? `<button class="dlxbar ${dst}" id="bDalux">${dst === "done" ? `✓ Oprettet i Dalux ${fmtWhen(r.dalux.at)}${r.dalux.by ? " af " + esc(r.dalux.by) : ""}` : `⚠ Ændret efter den blev oprettet i Dalux – ret manglen dér`}<span class="small"> · tryk for at ændre</span></button>` : ""}
+    <label class="lbl">Type <span class="small muted">(vælg en eller flere)</span></label>
+    <div class="types">${TYPES.map((t) => `<button class="typebtn ${r.types.includes(t) ? "on" : ""}" data-type="${t}">${t}</button>`).join("")}</div>
+    <div id="otherBox" ${r.types.includes("Andet") ? "" : "hidden"}><label class="lbl" for="fOther">Hvilken type?</label>
+      <input type="text" id="fOther" value="${esc(r.typeOther)}" autocomplete="off"></div>
+    <label class="lbl" for="fRoom">Rum</label>
+    <input type="text" id="fRoom" value="${esc(r.room)}" placeholder="Fx Køkken/alrum" autocomplete="off">
+    <div class="chips">${rooms.map((x) => `<button class="chip ${r.room === x ? "on" : ""}" data-room="${esc(x)}">${esc(x)}</button>`).join("")}</div>
+
+    <label class="lbl">Kontrol</label>
+    <div class="devblock">${checkHtml("devBox", "Afvigelse dåse", r.devBox)}
+      <textarea id="fBoxNote" placeholder="Note om dåsen">${esc(r.devBoxNote)}</textarea></div>
+    <div class="devblock">${checkHtml("devPipe", CHECKS.devPipe, r.devPipe)}
+      <textarea id="fPipeNote" placeholder="Note om rør/udsparing">${esc(r.devPipeNote)}</textarea></div>
+    <div class="devblock">${checkHtml("devOther", CHECKS.devOther, r.devOther)}
+      <textarea id="fOtherNote" placeholder="Note om anden afvigelse">${esc(r.devOtherNote)}</textarea></div>
+
+    <label class="lbl">Billeder (${r.photos.length})</label>
+    <div class="thumbs" id="thumbs"></div>
+    <div class="btnrow">
+      <button class="btn yellow" id="bPhoto">＋ Billede</button>
+      ${drawBtn("btn", "📐 Tegning", unitDraw(u), { unit: u.id })}
+    </div>
+    <input type="file" id="fFile" accept="image/*" multiple hidden>
+    <div id="photoBusy" class="small" hidden><span class="spinner"></span> Komprimerer billede …</div>
+
+    <div class="btnrow" style="margin-top:22px"><button class="btn primary" id="bDone">Færdig</button></div>
+    <div class="btnrow"><button class="btn" id="bNext">Gem og ny registrering</button></div>
+    <div class="btnrow"><button class="btn danger small" id="bDel">Slet denne registrering</button></div>
+    <p class="small muted">Alt gemmes automatisk på telefonen.</p>`;
+  renderThumbs();
+
+  m.querySelectorAll("[data-type]").forEach((b) => b.onclick = () => {
+    const t = b.dataset.type;
+    r.types = r.types.includes(t) ? r.types.filter((x) => x !== t) : TYPES.filter((x) => x === t || r.types.includes(x));
+    b.classList.toggle("on", r.types.includes(t));
+    $("#otherBox").hidden = !r.types.includes("Andet");
+    if (t === "Andet" && r.types.includes("Andet")) $("#fOther").focus();
+    saveSoon();
+  });
+  $("#fOther").oninput = (e) => { r.typeOther = e.target.value; saveSoon(); };
+  $("#fRoom").oninput = (e) => { r.room = e.target.value; m.querySelectorAll("[data-room]").forEach((x) => x.classList.toggle("on", x.dataset.room === r.room)); saveSoon(); };
+  m.querySelectorAll("[data-room]").forEach((b) => b.onclick = () => { r.room = b.dataset.room; $("#fRoom").value = r.room; m.querySelectorAll("[data-room]").forEach((x) => x.classList.toggle("on", x === b)); saveSoon(); });
+  viewRegRebindChecks(m, r);
+  $("#fBoxNote").oninput = (e) => { r.devBoxNote = e.target.value; saveSoon(); };
+  $("#fPipeNote").oninput = (e) => { r.devPipeNote = e.target.value; saveSoon(); };
+  $("#fOtherNote").oninput = (e) => { r.devOtherNote = e.target.value; saveSoon(); };
+  const bd = $("#bDalux"); if (bd) bd.onclick = async () => {
+    const v = await dialog(daluxState(r) === "changed" ? "Registreringen er ændret, efter den blev oprettet i Dalux." : "Registreringen er markeret som oprettet i Dalux.",
+      [...(daluxState(r) === "changed" ? [{ label: "Er rettet i Dalux – markér igen", value: "re", cls: "primary" }] : []), { label: "Fjern Dalux-markering", value: "off" }, { label: "Annullér", value: null }]);
+    if (!v) return;
+    await saveDraft(); await setDalux(REGS.get(r.id), v === "re"); syncSoon(); render();
+  };
+  $("#bPhoto").onclick = () => $("#fFile").click();
+  $("#fFile").onchange = (e) => addPhotoFiles(e, "#photoBusy", async (blob) => { const pid = uid(); await dbPut("photos", { id: pid, reg: r.id, blob, created: nowIso() }); r.photos.push(pid); await saveDraft(); renderThumbs(); });
+  $("#bDone").onclick = async () => { await saveDraft(); const uidd = r.unit; draft = null; go("/u/" + encodeURIComponent(uidd)); };
+  $("#bNext").onclick = async () => {
+    if (!regHasContent(r)) return toast("Udfyld mindst type, rum eller billede");
+    await saveDraft(); const uidd = r.unit; draft = blankReg(uidd);
+    history.replaceState(null, "", "#/d/new/" + encodeURIComponent(uidd)); render(); toast("Gemt – klar til næste registrering");
+  };
+  $("#bDel").onclick = async () => {
+    if (!(await confirmBox("Slet denne registrering og dens billeder?", "Slet registrering"))) return;
+    if (REGS.has(r.id)) { for (const pid of r.photos) await dbDel("photos", pid); await dbDel("regs", r.id); REGS.delete(r.id); if (syncConfigured()) await markRegDeleted(r.id); }
+    const uidd = r.unit; draft = null; toast("Registrering slettet");
+    go("/u/" + encodeURIComponent(uidd));
+  };
+}
+function checkHtml(key, label, on) {
+  return `<button class="check ${on ? "on" : ""}" data-check="${key}"><span class="box">${on ? "✓" : ""}</span>${label}<span class="state">${on ? "AFVIGELSE" : "OK"}</span></button>`;
+}
+function viewRegRebindChecks(m, r) {
+  m.querySelectorAll("[data-check]").forEach((b) => b.onclick = () => {
+    const k = b.dataset.check; r[k] = !r[k];
+    b.outerHTML = checkHtml(k, CHECKS[k], r[k]);
+    viewRegRebindChecks(m, r); saveSoon();
+  });
+}
+const thumbUrls = [];
+async function renderThumbs() {
+  const box = $("#thumbs"); if (!box || !draft) return;
+  thumbUrls.splice(0).forEach(URL.revokeObjectURL);
+  box.innerHTML = "";
+  for (const pid of draft.photos) {
+    const p = await getPhoto(pid);
+    if (!p) { const b = document.createElement("button"); b.innerHTML = `<span class="small muted">Billedet hentes, når der er dækning</span>`; box.appendChild(b); continue; }
+    const url = URL.createObjectURL(p.blob); thumbUrls.push(url);
+    const b = document.createElement("button");
+    b.innerHTML = `<img src="${url}" alt="Billede">`;
+    b.onclick = () => openPhoto(pid, url);
+    box.appendChild(b);
+  }
+  const l = box.previousElementSibling; if (l) l.textContent = `Billeder (${draft.photos.length})`;
+}
+function openPhoto(pid, url, onDelete) {
+  const v = $("#photoView"); $("#pvImg").src = url; v.hidden = false;
+  $("#pvDelete").hidden = onDelete === null; // null = må ikke slette (fx andres ekstraarbejde)
+  $("#pvClose").onclick = () => (v.hidden = true);
+  $("#pvDelete").onclick = async () => {
+    if (!(await confirmBox("Slet dette billede?", "Slet billede"))) return;
+    if (onDelete) { await onDelete(); v.hidden = true; return; }
+    draft.photos = draft.photos.filter((x) => x !== pid);
+    await dbDel("photos", pid); await saveDraft(); v.hidden = true; renderThumbs();
+  };
+}
+
+/* Komprimering: længste side max 1600 px, JPEG kvalitet 0,7 (typisk 150–350 kB) */
+async function compressImage(file, maxSide = 1600, q = 0.7) {
+  const url = URL.createObjectURL(file);
+  try {
+    const img = new Image(); img.src = url; await img.decode();
+    let w = img.naturalWidth, h = img.naturalHeight;
+    const k = Math.min(1, maxSide / Math.max(w, h)); w = Math.round(w * k); h = Math.round(h * k);
+    const c = document.createElement("canvas"); c.width = w; c.height = h;
+    const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, w, h);
+    const blob = await new Promise((res) => c.toBlob(res, "image/jpeg", q));
+    c.width = c.height = 0;
+    if (!blob) throw new Error("Billedet kunne ikke komprimeres");
+    return blob;
+  } finally { URL.revokeObjectURL(url); }
+}
+
+/* ---------------- Overblik ---------------- */
+async function viewOverview(m, opgId) {
+  if (opgId && OPG.has(opgId)) {
+    const o = OPG.get(opgId);
+    setTop(`Overblik ${opgId}`, "Pr. etage og bolig");
+    let h = "";
+    for (const f of o.floors) {
+      const us = unitsOn(opgId, f).filter((u) => primaryFloor(u) === f);
+      const s = statsUnits(us);
+      h += `<h3>${esc(f)} – ${s.n} registreringer${s.dev ? `, <span class="badge b-afv">${s.dev} afv.</span>` : ""}</h3>
+        <div class="tablewrap"><table class="sumtable"><tr><th>Bolig</th><th>Reg.</th><th>Afv.</th><th>Typer</th></tr>`;
+      for (const u of us) {
+        const regs = regsOf(u.id), su = stats(regs);
+        const types = {}; regs.forEach((r) => typeParts(r).forEach((t) => { types[t] = (types[t] || 0) + 1; }));
+        h += `<tr data-go="/u/${encodeURIComponent(u.id)}"><td><b>${esc(unitName(u))}</b>${isProposed(u) ? " <span class='badge b-prop'>foreslået</span>" : ""}<div class="small muted">${u.real ? "Side " + esc(u.id) : ""}</div></td>
+          <td class="n">${su.n || "–"}</td><td class="n">${su.dev ? `<span class="badge b-afv">${su.dev}</span>` : "–"}</td>
+          <td class="small">${Object.entries(types).map(([t, n]) => `${esc(t)} ${n}`).join(", ")}</td></tr>`;
+      }
+      h += `</table></div>`;
+    }
+    h += tagNoteHtml(opgId);
+    m.innerHTML = h; bindTagNote(opgId);
+    return;
+  }
+  setTop("Overblik", "Alle opgange");
+  let h = `<p class="small muted">Tryk på en opgang for detaljer.</p><div class="tablewrap"><table class="sumtable"><tr><th>Opgang</th>${FLOOR_ORDER.map((f) => `<th>${FLOOR_SHORT[f]}</th>`).join("")}<th>I alt</th></tr>`;
+  for (const o of OPG.values()) {
+    let tot = { n: 0, dev: 0 };
+    h += `<tr data-go="/ov/${encodeURIComponent(o.id)}"><td><b>${esc(o.id)}</b></td>`;
+    for (const f of FLOOR_ORDER) {
+      if (!o.floors.includes(f)) { h += `<td class="n muted">·</td>`; continue; }
+      const s = statsUnits(unitsOn(o.id, f).filter((u) => primaryFloor(u) === f));
+      tot.n += s.n; tot.dev += s.dev;
+      h += `<td class="n">${s.n ? s.n : "–"}${s.dev ? `<br><span class="badge b-afv">${s.dev}</span>` : ""}</td>`;
+    }
+    h += `<td class="n"><b>${tot.n}</b>${tot.dev ? `<br><span class="badge b-afv">${tot.dev}</span>` : ""}</td></tr>`;
+  }
+  h += `</table></div><p class="small muted">Tal = antal registreringer. Rødt = antal med afvigelse.</p>`;
+  m.innerHTML = h;
+}
+
+/* ---------------- Menu ---------------- */
+async function viewMenu(m) {
+  const my = renderSeq;
+  setTop("Mere", "", false, PLADS.short);
+  const total = ALL_DRAWINGS().length, cached = await countCachedDrawings();
+  const last = await metaGet("lastBackup", null);
+  let est = "";
+  try { if (navigator.storage?.estimate) { const e = await navigator.storage.estimate(); est = `Brugt plads: ${(e.usage / 1e6).toFixed(0)} MB${e.quota ? ` af ca. ${(e.quota / 1e9).toFixed(1)} GB` : ""}`; } } catch {}
+  const persisted = navigator.storage?.persisted ? await navigator.storage.persisted().catch(() => false) : false;
+  if (my !== renderSeq) return;
+  m.innerHTML = `
+    <h2>Plads</h2>
+    <div class="card pladscard"><div class="pname">${esc(PLADS.name)}</div>
+      <div class="small muted">${BUILDINGS.length} bygninger · ${[...UNITS.values()].filter((u) => u.real).length} boliger${MY_NAME ? ` · du er logget ind som <b>${esc(MY_NAME)}</b>` : ""}</div>
+      <div class="small muted" style="margin-top:6px">Flere pladser kommer her, når de er samlet ind med indsamlings-appen.</div>
+      <div class="btnrow"><a class="btn small" href="${esc(PLADS.old)}">Åbn den gamle app</a></div></div>
+    <h2>Offline</h2>
+    <div class="card"><div>Tegninger på telefonen: <b id="cCount">${cached} / ${total}</b></div>
+      <progress id="cProg" max="${total}" value="${cached}"></progress>
+      <div class="btnrow"><button class="btn yellow" id="mHent">Hent alle tegninger (ca. 60 MB)</button></div>
+      <div class="small muted">Gør det på wifi. Appen selv gemmes automatisk. ${esc(est)}${persisted ? " · Lagring er markeret som varig." : ""}</div></div>
+    ${syncConfigured() ? `<h2>Deling med holdet</h2>
+    <div class="card"><div id="syncLine">${esc(syncStatusText())}</div>
+      ${SESSION ? `<div class="small muted" style="margin-top:6px">Dit navn: <b>${esc(MY_NAME || "ikke angivet")}</b></div>
+      <div class="btnrow"><button class="btn small primary" id="mSync">Del nu</button><button class="btn small" id="mName">Skift navn</button></div>
+      <div class="btnrow"><button class="btn small danger" id="mLogout">Afbryd deling på denne telefon</button></div>`
+      : `<div class="btnrow"><button class="btn small primary" data-go="/">Skriv fælles kode på forsiden</button></div>`}</div>` : ""}
+    <h2>Overblik og rapport</h2>
+    <div class="list">
+      <button class="btn" data-go="/ov">Overblik – alle opgange</button>
+      <button class="btn" data-go="/rapport">Rapport (print / PDF)</button>
+      <button class="btn" data-go="/dalux">📦 Dalux-pakke (zip med billeder)</button>
+      <button class="btn" id="mCsv">Eksportér CSV</button>
+    </div>
+    <h2>Backup</h2>
+    <div class="card small">${last ? `Sidste backup: <b>${fmtDate(last)}</b>` : "Der er ikke taget backup endnu."}<br>
+      Backup-filen indeholder alle registreringer, navne, tagnoter og billeder. Gem den i Filer/iCloud eller send den på mail.</div>
+    <div class="list">
+      <button class="btn primary" id="mBackup">Tag backup (fil)</button>
+      <button class="btn" id="mRestore">Gendan fra backup-fil</button>
+      <input type="file" id="mRestoreFile" accept=".zip,application/zip" hidden>
+    </div>
+    <h2>Om</h2>
+    <div class="card small">${APP_NAME} · version <b id="mVer">…</b><br>
+      ${REGS.size} registreringer i alt.<br>Tegninger: Artelia ${esc(window.SP2_DRAW_REV || "N930 og N931")}.
+      <div class="btnrow"><button class="btn small" id="mUpd">Søg efter ny version</button></div></div>`;
+  swVersion().then((v) => { const e = $("#mVer"); if (e) e.textContent = v || "ukendt"; });
+  $("#mHent").onclick = downloadAll;
+  const ms = $("#mSync"); if (ms) ms.onclick = () => syncNow();
+  const mn = $("#mName"); if (mn) mn.onclick = async () => { const v = prompt("Dit navn (vises ved dine registreringer og materialer)", MY_NAME); if (v !== null) { MY_NAME = v.trim(); await metaSet("myName", MY_NAME); render(); } };
+  const ml = $("#mLogout"); if (ml) ml.onclick = async () => { if (await confirmBox("Afbryd deling på denne telefon? Dine registreringer bliver liggende her. Ændringer, der ikke er delt endnu, bliver først delt, når koden skrives igen.", "Afbryd deling")) { await syncLogout(); render(); } };
+  $("#mCsv").onclick = exportCsv;
+  $("#mBackup").onclick = makeBackup;
+  $("#mRestore").onclick = () => $("#mRestoreFile").click();
+  $("#mRestoreFile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) restoreBackup(f); };
+  $("#mUpd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (!r) return toast("Ikke tilgængelig her"); await r.update().catch(() => {}); setTimeout(() => toast(r.waiting ? "Ny version fundet" : "Du har den nyeste version"), 1500); };
+}
+
+/* ---------------- Offline: tegninger ---------------- */
+const DRAW_CACHE = "sp2-tegninger-v1";
+async function countCachedDrawings() {
+  if (!("caches" in window)) return 0;
+  try { const c = await caches.open(DRAW_CACHE); const keys = await c.keys(); const want = new Set(ALL_DRAWINGS().map((x) => new URL(x, location.href).href)); return keys.filter((k) => want.has(k.url.split("?")[0])).length; } catch { return 0; }
+}
+let downloading = false;
+async function downloadAll() {
+  if (downloading) return;
+  if (!("caches" in window)) return toast("Browseren understøtter ikke offline-lagring");
+  downloading = true;
+  try { await navigator.storage?.persist?.(); } catch {}
+  const btn = $("#mHent"); if (btn) { btn.disabled = true; btn.textContent = "Henter …"; }
+  const c = await caches.open(DRAW_CACHE);
+  const list = ALL_DRAWINGS();
+  const have = new Set((await c.keys()).map((k) => k.url.split("?")[0]));
+  const todo = list.filter((x) => !have.has(new URL(x, location.href).href));
+  let done = list.length - todo.length, failed = 0;
+  const upd = () => { const p = $("#cProg"), t = $("#cCount"); if (p) p.value = done; if (t) t.textContent = `${done} / ${list.length}`; };
+  upd();
+  let i = 0;
+  async function worker() {
+    while (i < todo.length) {
+      const url = todo[i++];
+      try { const r = await fetch(url, { cache: "no-store" }); if (!r.ok) throw 0; await c.put(url, r); done++; } catch { failed++; }
+      upd();
+    }
+  }
+  await Promise.all([worker(), worker(), worker(), worker()]);
+  downloading = false;
+  if (btn) { btn.disabled = false; btn.textContent = "Hent alle tegninger (ca. 60 MB)"; }
+  toast(failed ? `${failed} tegninger kunne ikke hentes – prøv igen med bedre dækning` : "Alle tegninger er gemt på telefonen", 3500);
+}
+
+/* ---------------- Tegningsviser (pinch-zoom på canvas = altid skarp) ---------------- */
+const V = { img: null, mip: null, s: 1, tx: 0, ty: 0, rot: 0, pts: new Map(), raf: 0, lastTap: 0, ctx: {}, base: null, cur: null,
+  measure: false, mp: [], drag: null, aim: null, aimOff: null, aimPt: null, cross: null, snapT: null, route: false, lineSnap: true, lineHit: null, lineDir: null, multi: false, cal: null };
+const AIM_OFF = 90; // sigtekorset sidder så mange pixels over fingeren
+const LOUPE_R = 52, LOUPE_Z = 3;
+document.addEventListener("click", (e) => {
+  const d = e.target.closest("[data-draw]");
+  if (d) { e.preventDefault(); const ds = d.dataset; openDrawing({ src: ds.draw, title: ds.dtitle, full: ds.full }, { unit: ds.unit, opg: ds.opg, floor: ds.floor }); return; }
+  const g = e.target.closest("[data-go]");
+  if (g) { e.preventDefault(); go(g.dataset.go); }
+});
+async function openDrawing(d, ctx) {
+  $("#viewer").hidden = false;
+  if (ctx) V.ctx = ctx;
+  if (isElSrc(d.src)) { const p = elParse(d.src); d = elDraw(p.unit, p.which) || d; }
+  V.base = d; V.whole = false; elViewerOpen(d);
+  $("#vtitle").textContent = d.title || "";
+  await loadImg(d.src);
+}
+// Tegninger der hører til det, man står i: bolig, etageplan(er), oversigtsplan, signatur
+function relatedDrawings() {
+  const u = V.ctx.unit && UNITS.get(V.ctx.unit);
+  const opg = V.ctx.opg || u?.o;
+  const floors = V.ctx.floor ? [V.ctx.floor] : u ? u.f : [];
+  const out = [];
+  if (u?.img) out.push({ src: u.img, title: `${u.o} ${unitName(u)} – side ${u.id}`, label: `Bolig: ${unitName(u)} (side ${u.id})` });
+  const eld = u?.real && elDraw(u.id, "pub"); if (eld) out.push({ ...eld, label: `⚡ Kabeltræk rev. ${EL[u.id].pub.rev}` });
+  if (isElSrc(V.base?.src) && elParse(V.base.src).which === "draft") out.push({ ...V.base, label: "✏️ Kabeltræk (kladde)" });
+  for (const f of floors) for (const p of plansFor(opg, f)) out.push({ ...planDraw(p), label: (p.k ? planIcon(p) + " " : "") + p.s });
+  const b = OPG.get(opg)?.b || u?.b;
+  if (b) out.push({ src: ovImg(b), title: `Oversigtsplan ${b}`, label: `Oversigtsplan bygning ${b}` });
+  out.push({ src: SIG_IMG, title: "Signaturforklaring", label: "Signaturforklaring (boliger)" });
+  return out;
+}
+async function loadImg(src) {
+  if (V.cur === src && V.img) { fitView(); return; }
+  V.cur = src; V.img = null; V.mip = null; V.rot = 0; V.mp = []; V.drag = null; V.cross = null; V.aim = null;
+  updateMeasureUI();
+  const msg = $("#vmsg"); msg.hidden = false; msg.innerHTML = `<span class="spinner"></span> Åbner tegning …`;
+  draw();
+  try {
+    const url = isElSrc(src) ? await elUrl(src) : src; if (!url) throw new Error("mangler");
+    const img = new Image(); img.decoding = "async"; img.src = url; await img.decode();
+    if (V.cur !== src) return;
+    V.img = img;
+    // Nedskaleret udgave til oversigtsvisning (pænere og hurtigere når der er zoomet ud)
+    const k = 0.25, c = document.createElement("canvas");
+    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
+    const x = c.getContext("2d"); x.imageSmoothingQuality = "high"; x.drawImage(img, 0, 0, c.width, c.height);
+    V.mip = c;
+    msg.hidden = true; fitView();
+  } catch (e) {
+    msg.innerHTML = `Tegningen kunne ikke åbnes.<br>${navigator.onLine ? "" : "Du er offline, og tegningen er ikke hentet. "}Brug <b>Menu → Hent alle tegninger</b> når du har dækning.`;
+  }
+}
+function vSize() { const c = $("#vcanvas"); const r = c.getBoundingClientRect(); const dpr = Math.min(window.devicePixelRatio || 1, 3);
+  if (c.width !== Math.round(r.width * dpr) || c.height !== Math.round(r.height * dpr)) { c.width = Math.round(r.width * dpr); c.height = Math.round(r.height * dpr); }
+  return { W: r.width, H: r.height, dpr }; }
+function contentSize() { const w = V.img.naturalWidth, h = V.img.naturalHeight; return V.rot % 2 ? { cw: h, ch: w } : { cw: w, ch: h }; }
+function fitScale() { const { W, H } = vSize(); const { cw, ch } = contentSize(); return Math.min(W / cw, H / ch); }
+// Udsnit (0–1) af tegningen der indeholder selve planen – uden titelfelt
+function planRect() {
+  const f = isElSrc(V.cur) ? elInfo(V.cur)?.fit : window.SP2_FIT && window.SP2_FIT[(V.cur || "").split("/").pop().replace(".png", "")];
+  const w = V.img.naturalWidth, h = V.img.naturalHeight;
+  if (!f || V.whole) return [0, 0, ...Object.values(contentSize())];
+  const u0 = f[0] * w, v0 = f[1] * h, u1 = f[2] * w, v1 = f[3] * h;
+  if (V.rot === 1) return [h - v1, u0, h - v0, u1];
+  if (V.rot === 2) return [w - u1, h - v1, w - u0, h - v0];
+  if (V.rot === 3) return [v0, w - u1, v1, w - u0];
+  return [u0, v0, u1, v1];
+}
+function fitView() {
+  if (!V.img) return;
+  const { W, H } = vSize(); const [x0, y0, x1, y1] = planRect();
+  V.s = Math.min(W / (x1 - x0), H / (y1 - y0));
+  V.tx = (W - (x1 - x0) * V.s) / 2 - x0 * V.s; V.ty = (H - (y1 - y0) * V.s) / 2 - y0 * V.s;
+  const b = $("#vFitBtn"); if (b) b.textContent = V.whole ? "Udsnit" : "Hele ark";
+  draw();
+}
+function draw() { cancelAnimationFrame(V.raf); V.raf = requestAnimationFrame(paint); }
+function paint() {
+  const c = $("#vcanvas"); const { W, H, dpr } = vSize(); const x = c.getContext("2d");
+  x.setTransform(1, 0, 0, 1, 0, 0); x.fillStyle = "#fff"; x.fillRect(0, 0, c.width, c.height);
+  if (!V.img) return;
+  const w = V.img.naturalWidth, h = V.img.naturalHeight;
+  x.setTransform(dpr * V.s, 0, 0, dpr * V.s, dpr * V.tx, dpr * V.ty);
+  if (V.rot === 1) { x.translate(h, 0); x.rotate(Math.PI / 2); }
+  else if (V.rot === 2) { x.translate(w, h); x.rotate(Math.PI); }
+  else if (V.rot === 3) { x.translate(0, w); x.rotate(-Math.PI / 2); }
+  x.imageSmoothingEnabled = true; x.imageSmoothingQuality = "high";
+  if (V.mip && V.s * dpr < 0.3) x.drawImage(V.mip, 0, 0, w, h); else x.drawImage(V.img, 0, 0);
+  elPaintViewer(x);
+  if (V.measure) {
+    if (!V.cross) { const { W, H } = vSize(); V.cross = screenToImg(W / 2, H / 2); }
+    paintMeasure(x, dpr);
+    paintCross(x, dpr);
+  }
+}
+// Sigtekorset står altid på tegningen. Mens fingeren er nede, bliver det til et forstørrelsesglas (3x) omkring sigtepunktet.
+function paintCross(x, dpr) {
+  const aiming = !!V.aim, pt = aiming ? V.aimPt : V.cross;
+  if (!pt) return;
+  const a = imgToScreen(pt.u, pt.v), R = LOUPE_R, Z = LOUPE_Z, col = aiming && V.snapT !== null ? "#e07800" : aiming && V.lineHit ? "#0a6cff" : "#12a150";
+  const cross = (px, py, r, g) => { x.beginPath(); x.moveTo(px - r, py); x.lineTo(px - g, py); x.moveTo(px + g, py); x.lineTo(px + r, py); x.moveTo(px, py - r); x.lineTo(px, py - g); x.moveTo(px, py + g); x.lineTo(px, py + r); x.stroke(); };
+  x.save();
+  if (aiming) {
+    const w = V.img.naturalWidth, h = V.img.naturalHeight;
+    const cx = (a.x - V.tx) / V.s, cy = (a.y - V.ty) / V.s, S2 = V.s * Z;
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.beginPath(); x.arc(a.x, a.y, R, 0, 7); x.closePath(); x.fillStyle = "#fff"; x.fill(); x.clip();
+    x.setTransform(dpr * S2, 0, 0, dpr * S2, dpr * (a.x - cx * S2), dpr * (a.y - cy * S2));
+    if (V.rot === 1) { x.translate(h, 0); x.rotate(Math.PI / 2); }
+    else if (V.rot === 2) { x.translate(w, h); x.rotate(Math.PI); }
+    else if (V.rot === 3) { x.translate(0, w); x.rotate(-Math.PI / 2); }
+    x.imageSmoothingEnabled = true; x.drawImage(V.img, 0, 0);
+    x.restore(); x.save();
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.lineWidth = 3; x.strokeStyle = col; x.beginPath(); x.arc(a.x, a.y, R, 0, 7); x.stroke();
+    if (V.lineHit === "point") { x.lineWidth = 2.5; x.strokeStyle = "#0a6cff"; x.strokeRect(a.x - 9, a.y - 9, 18, 18); }
+    x.lineWidth = 3; x.strokeStyle = "rgba(255,255,255,.9)"; cross(a.x, a.y, R - 6, 5);
+    x.lineWidth = 1.5; x.strokeStyle = col; cross(a.x, a.y, R - 6, 5);
+  } else {
+    x.setTransform(dpr, 0, 0, dpr, 0, 0);
+    x.lineWidth = 4; x.strokeStyle = "rgba(255,255,255,.9)"; cross(a.x, a.y, 18, 4);
+    x.lineWidth = 2; x.strokeStyle = col; cross(a.x, a.y, 18, 4);
+  }
+  x.beginPath(); x.arc(a.x, a.y, 2.5, 0, 7); x.fillStyle = col; x.fill();
+  if (aiming && V.lineDir) { // stregen der er fanget
+    x.save(); x.beginPath(); x.arc(a.x, a.y, R - 1, 0, 7); x.clip();
+    x.globalAlpha = .55; x.lineWidth = 5; x.strokeStyle = "#0a6cff"; x.beginPath();
+    x.moveTo(a.x - V.lineDir.x * R, a.y - V.lineDir.y * R); x.lineTo(a.x + V.lineDir.x * R, a.y + V.lineDir.y * R); x.stroke(); x.restore();
+  }
+  x.restore();
+}
+// Let vibration (Android: vibrate, iPhone: kontakt-trick der giver et lille "tik" på nyere iOS)
+let hapticEl = null;
+function haptic() {
+  try { if (navigator.vibrate && navigator.vibrate(15)) return; } catch {}
+  try {
+    if (!hapticEl) { hapticEl = document.createElement("label"); hapticEl.setAttribute("aria-hidden", "true");
+      hapticEl.style.cssText = "position:fixed;left:-200px;top:0;width:1px;height:1px;overflow:hidden;opacity:0;pointer-events:none";
+      hapticEl.innerHTML = '<input type="checkbox" switch tabindex="-1">'; document.body.appendChild(hapticEl); }
+    hapticEl.click();
+  } catch {}
+}
+// Vinkel (0–180°) på skærmen mellem to skærmpunkter: vandret = 0°, lodret = 90°
+const angOf = (A, B) => { let d = Math.atan2(-(B.y - A.y), B.x - A.x) * 180 / Math.PI; d = ((d % 180) + 180) % 180; return d; };
+const angDiff = (a, t) => ((((a - t) % 180) + 270) % 180) - 90;
+// Punktet der måles fra, mens man sigter (det andet punkt), eller null
+function aimAnchor() {
+  if (V.drag !== null) return V.drag > 0 ? V.mp[V.drag - 1] : V.mp.length > 1 ? V.mp[1] : null;
+  if (V.route) return V.mp.length ? V.mp[V.mp.length - 1] : null;
+  return V.mp.length === 1 ? V.mp[0] : null;
+}
+// Beregn sigtepunkt ud fra fingeren – med let lås ved hver 45°
+// Fang streg: find nærmeste streg på tegningen omkring q (billedkoordinater).
+// Returnerer { pt, dir } (dir = stregens retning) eller { pt, dir: null } ved hjørne/kryds, eller null.
+let snapCv = null;
+// Finder stregen tættest på sigtet (uanset tykkelse): nærmeste blæk-pixel, og derefter kun den streg, den pixel hører til.
+function findLine(q) {
+  const img = V.img; if (!img) return null;
+  const R = Math.max(3, Math.min(70, 12 / V.s)), PR = 8; // søgeradius (≈12 skærmpixels) og stykke af stregen der analyseres
+  const u0 = Math.max(0, Math.floor(q.u - R - PR)), v0 = Math.max(0, Math.floor(q.v - R - PR));
+  const u1 = Math.min(img.naturalWidth, Math.ceil(q.u + R + PR)), v1 = Math.min(img.naturalHeight, Math.ceil(q.v + R + PR));
+  const w = u1 - u0, h = v1 - v0; if (w < 3 || h < 3) return null;
+  if (!snapCv) snapCv = document.createElement("canvas");
+  if (snapCv.width < w || snapCv.height < h) { snapCv.width = Math.max(w, snapCv.width); snapCv.height = Math.max(h, snapCv.height); }
+  const cx = snapCv.getContext("2d", { willReadFrequently: true });
+  cx.fillStyle = "#fff"; cx.fillRect(0, 0, w, h);
+  cx.drawImage(img, u0, v0, w, h, 0, 0, w, h);
+  const d = cx.getImageData(0, 0, w, h).data;
+  const inkA = new Uint8Array(w * h);
+  for (let i = 0, k = 0; k < w * h; i += 4, k++) { const m = 255 - Math.min(d[i], d[i + 1], d[i + 2]); inkA[k] = m > 105 ? m : 0; }
+  const qx = q.u - u0 - 0.5, qy = q.v - v0 - 0.5;
+  let best = -1, bd = R * R;
+  for (let y = Math.max(0, Math.floor(qy - R)); y <= Math.min(h - 1, Math.ceil(qy + R)); y++)
+    for (let x = Math.max(0, Math.floor(qx - R)); x <= Math.min(w - 1, Math.ceil(qx + R)); x++) {
+      const dd = (x - qx) ** 2 + (y - qy) ** 2; if (dd < bd && inkA[y * w + x]) { bd = dd; best = y * w + x; }
+    }
+  if (best < 0) return null;
+  // Kun den sammenhængende streg omkring den nærmeste pixel (så en tyk streg ved siden af ikke trækker)
+  const bx = best % w, by = (best / w) | 0, seen = new Uint8Array(w * h), st = [best]; seen[best] = 1;
+  let W = 0, mx = 0, my = 0; const pts = [];
+  while (st.length) {
+    const k = st.pop(), x = k % w, y = (k / w) | 0, m = inkA[k];
+    pts.push([x, y, m]); W += m; mx += x * m; my += y * m;
+    for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++) {
+      const nx = x + dx, ny = y + dy; if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+      const n = ny * w + nx; if (seen[n] || !inkA[n] || (nx - bx) ** 2 + (ny - by) ** 2 > PR * PR) continue;
+      seen[n] = 1; st.push(n);
+    }
+  }
+  if (W < 255 * 2) return null;
+  mx /= W; my /= W;
+  let a = 0, b = 0, c = 0;
+  for (const [x, y, k] of pts) { a += k * (x - mx) ** 2; b += k * (x - mx) * (y - my); c += k * (y - my) ** 2; }
+  a /= W; b /= W; c /= W;
+  const tr = (a + c) / 2, df = Math.sqrt(((a - c) / 2) ** 2 + b * b), l1 = tr + df, l2 = tr - df;
+  const C = { u: mx + u0 + 0.5, v: my + v0 + 0.5 };
+  if (l1 > 4 * l2 + 0.5) {
+    const t = 0.5 * Math.atan2(2 * b, a - c), du = Math.cos(t), dv = Math.sin(t);
+    const L = (q.u - C.u) * du + (q.v - C.v) * dv;
+    return { pt: { u: C.u + du * L, v: C.v + dv * L }, dir: { u: du, v: dv } };
+  }
+  return { pt: C, dir: null }; // hjørne, kryds eller lille symbol
+}
+let lastTick = 0;
+function tick() { const t = Date.now(); if (t - lastTick > 120) { lastTick = t; haptic(); } }
+// Beregn sigtepunkt ud fra fingeren – med fang streg og let lås ved hver 45°
+function updateAim(f) {
+  V.aim = { x: f.x + V.aimOff.dx, y: f.y + V.aimOff.dy };
+  const raw = V.aim;
+  let line = null;
+  if (V.lineSnap) { try { line = findLine(screenToImg(raw.x, raw.y)); } catch { line = null; } }
+  // stregen i skærmkoordinater
+  let Ls = null;
+  if (line) {
+    const p = imgToScreen(line.pt.u, line.pt.v);
+    Ls = { p, d: null };
+    if (line.dir) { const p2 = imgToScreen(line.pt.u + line.dir.u * 10, line.pt.v + line.dir.v * 10), n = Math.hypot(p2.x - p.x, p2.y - p.y); Ls.d = { x: (p2.x - p.x) / n, y: (p2.y - p.y) / n }; }
+  }
+  if (Ls && !Ls.d && Math.hypot(Ls.p.x - raw.x, Ls.p.y - raw.y) > 10) Ls = null; // hjørne/kryds kun når sigtet næsten står på det
+  let P = Ls ? Ls.p : raw, snap = null;
+  const an = aimAnchor();
+  if (an && !(Ls && !Ls.d)) { // ved hjørne/kryds vinder punktet
+    const A = imgToScreen(an.u, an.v), dx = raw.x - A.x, dy = raw.y - A.y;
+    if (Math.hypot(dx, dy) > 30) {
+      const ang = angOf(A, raw), t = Math.round(ang / 45) * 45 % 180;
+      if (V.snapT !== null && Math.abs(angDiff(ang, V.snapT)) < 4.5) snap = V.snapT;
+      else if (Math.abs(angDiff(ang, t)) < 2.5) snap = t;
+      if (snap !== null) {
+        const r = snap * Math.PI / 180, ux = Math.cos(r), uy = -Math.sin(r);
+        let done = false;
+        if (Ls && Ls.d) { // skæring mellem vinkel-linjen og stregen
+          const cr = ux * Ls.d.y - uy * Ls.d.x;
+          if (Math.abs(cr) > 0.25) {
+            const s_ = ((Ls.p.x - A.x) * Ls.d.y - (Ls.p.y - A.y) * Ls.d.x) / cr, X = { x: A.x + ux * s_, y: A.y + uy * s_ };
+            if (Math.hypot(X.x - raw.x, X.y - raw.y) < 40) { P = X; done = true; }
+          }
+        }
+        if (!done) { const L = dx * ux + dy * uy; P = { x: A.x + ux * L, y: A.y + uy * L }; if (Ls && Ls.d && Math.abs(ux * Ls.d.y - uy * Ls.d.x) > 0.25) Ls = null; }
+      }
+    }
+  }
+  if (snap !== null && snap !== V.snapT) haptic();
+  else if (Ls && !V.lineHit) tick();
+  V.snapT = snap; V.lineHit = Ls ? (Ls.d ? "line" : "point") : null; V.lineDir = Ls && Ls.d;
+  V.aimPt = screenToImg(P.x, P.y);
+  if (V.drag !== null) { V.mp[V.drag] = V.aimPt; }
+}
+
+/* ---------------- Måleværktøj ---------------- */
+// Billedkoordinater (pixels i tegningen) <-> skærmkoordinater, med samme rotation som paint()
+function imgToScreen(u, v) {
+  const w = V.img.naturalWidth, h = V.img.naturalHeight;
+  const [x, y] = V.rot === 1 ? [h - v, u] : V.rot === 2 ? [w - u, h - v] : V.rot === 3 ? [v, w - u] : [u, v];
+  return { x: x * V.s + V.tx, y: y * V.s + V.ty };
+}
+function screenToImg(X, Y) {
+  const w = V.img.naturalWidth, h = V.img.naturalHeight, x = (X - V.tx) / V.s, y = (Y - V.ty) / V.s;
+  return V.rot === 1 ? { u: y, v: h - x } : V.rot === 2 ? { u: w - x, v: h - y } : V.rot === 3 ? { u: w - y, v: x } : { u: x, v: y };
+}
+const scaleOf = (src) => (window.SP2_SCALE || {})[src] || (isElSrc(src) && elInfo(src)?.mm) || 0; // mm pr. pixel
+function calOf(src) { return (V.cal && V.cal[src]) || 1; }
+// Punkterne der vises: de satte punkter + det punkt man er ved at sigte på
+function shownPts() {
+  if (V.aim && V.aimPt && V.drag === null) {
+    if (V.route) return [...V.mp, V.aimPt];
+    return V.mp.length === 1 ? [V.mp[0], V.aimPt] : [];
+  }
+  return V.mp;
+}
+const segM = (a, b) => Math.hypot(a.u - b.u, a.v - b.v) * scaleOf(V.cur) * calOf(V.cur) / 1000;
+function measuredMeters(pts = shownPts()) {
+  if (pts.length < 2) return null;
+  let t = 0; for (let i = 1; i < pts.length; i++) t += segM(pts[i - 1], pts[i]);
+  return t;
+}
+function measuredAngle(pts = shownPts(), i = pts.length - 1) {
+  if (pts.length < 2) return null;
+  const a = pts[i - 1], b = pts[i];
+  return angOf(imgToScreen(a.u, a.v), imgToScreen(b.u, b.v));
+}
+const fmtA = (a) => { const r = Math.round(a * 10) / 10; return (r % 1 ? r.toFixed(1).replace(".", ",") : String(r % 180)) + "°"; };
+const fmtM = (m) => m.toFixed(2).replace(".", ",") + " m";
+function paintMeasure(x, dpr) {
+  x.setTransform(dpr, 0, 0, dpr, 0, 0);
+  const pts = shownPts(), P = pts.map((p) => imgToScreen(p.u, p.v)), locked = V.aim && V.snapT !== null;
+  const { W } = vSize();
+  if (P.length >= 2) {
+    x.lineCap = "round"; x.lineJoin = "round";
+    const path = () => { x.beginPath(); x.moveTo(P[0].x, P[0].y); for (let i = 1; i < P.length; i++) x.lineTo(P[i].x, P[i].y); x.stroke(); };
+    x.strokeStyle = "#fff"; x.lineWidth = 7; path();
+    x.strokeStyle = "#12a150"; x.lineWidth = 3.5; path();
+  }
+  for (const q of V.mp.map((p) => imgToScreen(p.u, p.v))) {
+    const r = V.route ? 14 : 22;
+    x.fillStyle = "rgba(18,161,80,.18)"; x.beginPath(); x.arc(q.x, q.y, r, 0, 7); x.fill();
+    x.strokeStyle = "#12a150"; x.lineWidth = 2.5; x.beginPath(); x.arc(q.x, q.y, r, 0, 7); x.stroke();
+    x.beginPath(); x.moveTo(q.x - 7, q.y); x.lineTo(q.x + 7, q.y); x.moveTo(q.x, q.y - 7); x.lineTo(q.x, q.y + 7); x.stroke();
+  }
+  const label = (t, mx, my, size, bg) => {
+    x.font = `bold ${size}px -apple-system, Arial, sans-serif`;
+    const tw = x.measureText(t).width, hh = size + 12;
+    mx = Math.max(tw / 2 + 12, Math.min(W - tw / 2 - 12, mx));
+    x.fillStyle = bg; x.fillRect(mx - tw / 2 - 8, my - hh / 2, tw + 16, hh);
+    x.fillStyle = "#fff"; x.textAlign = "center"; x.textBaseline = "middle"; x.fillText(t, mx, my);
+    x.textAlign = "start"; x.textBaseline = "alphabetic";
+  };
+  const live = V.aim && V.aimPt;
+  if (V.route) {
+    // Længde på hvert stykke ved stregen (det stykke man er ved at sigte, står over forstørrelsesglasset)
+    for (let i = 1; i < P.length; i++) {
+      if (live && V.drag === null && i === P.length - 1) continue;
+      label(fmtM(segM(pts[i - 1], pts[i])), (P[i - 1].x + P[i].x) / 2, (P[i - 1].y + P[i].y) / 2, 15, "rgba(0,0,0,.75)");
+    }
+  }
+  if (P.length < 2) return;
+  const ai = V.drag !== null ? Math.max(1, V.drag) : P.length - 1;
+  if (V.route && !live) return;
+  const seg = segM(pts[ai - 1], pts[ai]), ang = locked ? V.snapT : measuredAngle(pts, ai);
+  let t = fmtM(V.route ? seg : measuredMeters(pts)) + "  " + (locked ? "🔒 " : "") + fmtA(ang);
+  if (V.route && P.length > 2) t += `  · i alt ${fmtM(measuredMeters(pts))}`;
+  let mx = (P[0].x + P[1].x) / 2, my = (P[0].y + P[1].y) / 2 - 30;
+  if (live) { const A = imgToScreen(V.aimPt.u, V.aimPt.v); mx = A.x; my = A.y - LOUPE_R - 26; if (my < 24) my = A.y + LOUPE_R + 26; }
+  label(t, mx, my, 20, locked ? "rgba(200,105,0,.94)" : "rgba(0,0,0,.82)");
+}
+function updateMeasureUI() {
+  const btn = $("#vMeasureBtn"), bar = $("#vmeasure");
+  const has = !!scaleOf(V.cur);
+  if (btn) { btn.hidden = !has; btn.classList.toggle("on", V.measure && has); }
+  if (!has) V.measure = false;
+  if (!bar) return;
+  bar.hidden = !V.measure;
+  if (!V.measure) return;
+  const m = measuredMeters(V.mp), an = measuredAngle(V.mp), kal = calOf(V.cur) !== 1 ? ' <span class="small">(kalibreret)</span>' : "";
+  $("#vmText").innerHTML = V.route
+    ? (m !== null ? `Rute: <b>${fmtM(m)}</b> · ${V.mp.length - 1} stk.${kal}` : V.mp.length ? "Sæt fingeren under næste punkt" : "Sæt fingeren under første punkt")
+    : m !== null ? `<b>${fmtM(m)}</b> · ${fmtA(an)}${kal}` : V.mp.length === 1 ? "Sæt fingeren under punkt 2" : "Sæt fingeren under første punkt";
+  $("#vmP2P").classList.toggle("on", !V.route); $("#vmRoute").classList.toggle("on", V.route);
+  $("#vmSnap").classList.toggle("on", V.lineSnap);
+  $("#vmUndo").hidden = !V.route; $("#vmUndo").disabled = !V.mp.length;
+  $("#vmCal").disabled = m === null && calOf(V.cur) === 1;
+}
+async function calibrate() {
+  const m = measuredMeters(V.mp);
+  if (!V.cal) V.cal = await metaGet("cal", {});
+  if (m === null) {
+    if (calOf(V.cur) !== 1 && confirm("Nulstil kalibreringen for denne tegning?")) { delete V.cal[V.cur]; await metaSet("cal", V.cal); updateMeasureUI(); draw(); }
+    return;
+  }
+  const raw = m / calOf(V.cur);
+  const v = prompt(`Mål et kendt mål på tegningen (fx et påskrevet mål) og skriv den rigtige længde i meter.\n\nAppen måler nu ${fmtM(m)}. Rigtig længde:`, m.toFixed(2).replace(".", ","));
+  if (v === null) return;
+  const real = parseFloat(String(v).replace(",", "."));
+  if (!(real > 0)) return toast("Skriv en længde i meter, fx 3,60");
+  V.cal[V.cur] = real / raw;
+  await metaSet("cal", V.cal);
+  toast(`Kalibreret – målene på denne tegning rettes med ${((real / raw - 1) * 100).toFixed(1).replace(".", ",")} %`);
+  updateMeasureUI(); draw();
+}
+function clampScale(s) { const f = fitScale(); return Math.max(f * 0.8, Math.min(s, 3)); }
+function zoomAt(px, py, ns) { ns = clampScale(ns); const k = ns / V.s; V.tx = px - (px - V.tx) * k; V.ty = py - (py - V.ty) * k; V.s = ns; draw(); }
+(function bindViewer() {
+  const c = $("#vcanvas");
+  const pos = (e) => { const r = c.getBoundingClientRect(); return { x: e.clientX - r.left, y: e.clientY - r.top }; };
+  let prev = null;
+  const state = () => { const p = [...V.pts.values()]; if (p.length >= 2) return { cx: (p[0].x + p[1].x) / 2, cy: (p[0].y + p[1].y) / 2, d: Math.hypot(p[0].x - p[1].x, p[0].y - p[1].y) }; if (p.length === 1) return { cx: p[0].x, cy: p[0].y, d: 0 }; return null; };
+  c.addEventListener("pointerdown", (e) => {
+    c.setPointerCapture(e.pointerId); V.pts.set(e.pointerId, pos(e)); prev = state();
+    if (V.elEdit && V.img && elDown(pos(e))) return;
+    if (V.measure && V.img) {
+      const f = pos(e);
+      if (V.pts.size === 1 && !V.multi) {
+        // Én finger = sigte. Sigtekorset sidder over fingeren, så man kan se, hvor punktet lander.
+        // Starter man tæt på et eksisterende punkt (eller dets sigte), flyttes det punkt med samme afstand til fingeren.
+        const near = (q) => { const sp = imgToScreen(q.u, q.v); return Math.min(Math.hypot(sp.x - f.x, sp.y - f.y), Math.hypot(sp.x - f.x, sp.y - (f.y - AIM_OFF))); };
+        let best = -1, bd = 40;
+        V.mp.forEach((q, i) => { const d = near(q); if (d < bd) { bd = d; best = i; } });
+        V.snapT = null; V.drag = null; V.aimOff = { dx: 0, dy: -AIM_OFF }; V.lastF = f;
+        // Et tryk sætter altid et nyt punkt – også tæt på et andet. Hold fingeren stille på/under et punkt i ½ sekund for at flytte det;
+        // punktet hopper så op lige over fingeren, så forstørrelsesglasset aldrig ligger under fingeren.
+        clearTimeout(V.grab?.t);
+        V.grab = best >= 0 ? { i: best, f, t: setTimeout(() => {
+          if (!V.grab || V.pts.size !== 1 || !V.aim) return;
+          V.drag = V.grab.i; V.grab = null; V.snapT = null; haptic();
+          updateAim(V.lastF); updateMeasureUI(); draw();
+        }, 450) } : null;
+        updateAim(f);
+        draw();
+      } else { clearTimeout(V.grab?.t); V.multi = true; V.aim = null; V.drag = null; V.grab = null; draw(); }
+      return;
+    }
+    if (V.pts.size === 1) {
+      const t = Date.now(), p = pos(e);
+      if (t - V.lastTap < 300 && V.img) { const s0 = V.s; fitView(); if (s0 <= V.s * 1.2) zoomAt(p.x, p.y, V.s * 2.5); V.lastTap = 0; }
+      else V.lastTap = t;
+    }
+  });
+  c.addEventListener("pointermove", (e) => {
+    if (!V.pts.has(e.pointerId) || !V.img) return;
+    V.pts.set(e.pointerId, pos(e));
+    if (V.elEdit && elMove(pos(e))) return;
+    if (V.measure && V.aim && V.pts.size === 1) {
+      const f = pos(e); V.lastF = f;
+      if (V.grab && Math.hypot(f.x - V.grab.f.x, f.y - V.grab.f.y) > 8) { clearTimeout(V.grab.t); V.grab = null; }
+      updateAim(f);
+      if (V.drag !== null) updateMeasureUI();
+      draw(); return;
+    }
+    const s = state(); if (!s || !prev) { prev = s; return; }
+    if (s.d && prev.d) { const ns = clampScale(V.s * (s.d / prev.d)); const k = ns / V.s; V.tx = s.cx - (prev.cx - V.tx) * k; V.ty = s.cy - (prev.cy - V.ty) * k; V.s = ns; }
+    else { V.tx += s.cx - prev.cx; V.ty += s.cy - prev.cy; }
+    prev = s; draw();
+  });
+  const up = (e) => {
+    const wasSingle = V.pts.size === 1;
+    V.pts.delete(e.pointerId); prev = state();
+    if (V.elEdit) elUp(pos(e), e.type);
+    if (V.measure && V.img) {
+      if (wasSingle && V.aim && V.aimPt) {
+        if (e.type === "pointerup" && V.drag === null) { const pt = V.aimPt; V.mp = V.route ? [...V.mp, pt].slice(-60) : V.mp.length >= 2 ? [pt] : [...V.mp, pt]; }
+        if (e.type === "pointerup" || V.drag === null) V.cross = V.aimPt;
+        updateMeasureUI();
+      }
+      if (V.pts.size === 0) V.multi = false;
+      clearTimeout(V.grab?.t);
+      V.aim = null; V.aimPt = null; V.drag = null; V.grab = null; V.snapT = null; V.lineHit = null; V.lineDir = null; draw();
+    }
+  };
+  c.addEventListener("pointerup", up); c.addEventListener("pointercancel", up);
+  c.addEventListener("wheel", (e) => { e.preventDefault(); if (!V.img) return; const p = pos(e); zoomAt(p.x, p.y, V.s * Math.exp(-e.deltaY * 0.0015)); }, { passive: false });
+  ["gesturestart", "gesturechange"].forEach((n) => c.addEventListener(n, (e) => e.preventDefault()));
+  window.addEventListener("resize", () => { if (!$("#viewer").hidden) fitView(); });
+  $("#viewer").addEventListener("click", (e) => {
+    const b = e.target.closest("[data-v]"); if (!b) return;
+    const a = b.dataset.v;
+    if (a === "close") { $("#viewer").hidden = true; V.pts.clear(); elViewerClose(); }
+    if (a === "eledit" || a.startsWith("el-")) elViewerAction(a);
+    if (a === "fit") {
+      V.whole = !V.whole;
+      // Etage-/kældertegninger: skift mellem skarpt udsnit og hele arket (med signaturer og titelfelt)
+      if (V.base?.full) loadImg(V.whole ? V.base.full : V.base.src); else fitView();
+    }
+    if (a === "rot" && V.img) { V.rot = (V.rot + 1) % 4; fitView(); }
+    if (a === "measure") {
+      if (V.elEdit) { V.elEdit = false; elViewerUI(); }
+      V.measure = !V.measure; V.mp = []; V.cross = null;
+      if (V.measure && !V.cal) metaGet("cal", {}).then((c) => { V.cal = c; updateMeasureUI(); });
+      if (V.measure) metaGet("measureSnap", true).then((v) => { V.lineSnap = v; updateMeasureUI(); });
+      if (V.measure) metaGet("measureRoute", false).then((r) => { if (r !== V.route && !V.mp.length) { V.route = r; updateMeasureUI(); draw(); } });
+      updateMeasureUI(); draw();
+    }
+    if (a === "mclear") { V.mp = []; updateMeasureUI(); draw(); }
+    if (a === "mp2p" || a === "mroute") { const r = a === "mroute"; if (r !== V.route) { V.route = r; V.mp = []; metaSet("measureRoute", r); } updateMeasureUI(); draw(); }
+    if (a === "msnap") { V.lineSnap = !V.lineSnap; metaSet("measureSnap", V.lineSnap); updateMeasureUI(); toast(V.lineSnap ? "Fang streg er slået til" : "Fang streg er slået fra – frit sigte"); }
+    if (a === "mundo") { V.mp.pop(); if (V.mp.length) V.cross = V.mp[V.mp.length - 1]; updateMeasureUI(); draw(); }
+    if (a === "mcal") calibrate();
+    if (a === "list") {
+      const list = relatedDrawings();
+      dialog("Vælg tegning", [...list.map((d, i) => ({ label: (d.src === V.base?.src ? "● " : "") + d.label, value: i, cls: d.src === V.base?.src ? "primary" : "" })), { label: "Annullér", value: null }])
+        .then((i) => { if (i !== null && i !== undefined) openDrawing(list[i]); });
+    }
+  });
+})();
+
+/* ---------------- CSV ---------------- */
+function allRegsSorted(filterOpg) {
+  const order = [...UNITS.keys()];
+  return [...REGS.values()].filter((r) => !filterOpg || r.opg === filterOpg)
+    .sort((a, b) => order.indexOf(a.unit) - order.indexOf(b.unit) || a.created.localeCompare(b.created));
+}
+async function exportCsv() {
+  const q = (v) => { v = String(v ?? ""); return /[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
+  const rows = [["Bygning", "Opgang", "Etage", "Bolig", "Navn foreslået", "Tegning side", "Registrering nr.", "Type", "Rum", "Dåse", "Note dåse", "Rør/udsparing", "Note rør/udsparing", "Anden afvigelse", "Note anden afvigelse", "Antal billeder", "Registreret af", "Oprettet", "Senest ændret"]];
+  const counters = {};
+  for (const r of allRegsSorted()) {
+    const u = UNITS.get(r.unit); counters[r.unit] = (counters[r.unit] || 0) + 1;
+    rows.push([u.b, u.o, u.f.join("–"), unitName(u), isProposed(u) ? "ja" : "", u.real ? u.id : "", counters[r.unit], typeLabel(r), r.room,
+      r.devBox ? "AFVIGELSE" : "OK", r.devBoxNote, r.devPipe ? "AFVIGELSE" : "OK", r.devPipeNote, r.devOther ? "AFVIGELSE" : "", r.devOtherNote, r.photos.length, r.by || "", fmtDate(r.created), fmtDate(r.updated)]);
+  }
+  rows.push([]); rows.push(["Tagnoter"]);
+  for (const [o, t] of Object.entries(TAG)) if (t && t.trim()) rows.push(["", o, "Tag", "", "", "", "", "", "", "", t]);
+  const csv = "﻿" + rows.map((r) => r.map(q).join(";")).join("\r\n");
+  await offerFile(new Blob([csv], { type: "text/csv;charset=utf-8" }), `SP2-daasekontrol-${today()}.csv`, `CSV med ${REGS.size} registreringer er klar.`);
+}
+
+/* Filudlevering: del-ark på iPhone, ellers download */
+async function offerFile(blob, name, text) {
+  const file = new File([blob], name, { type: blob.type });
+  const canShare = navigator.canShare && navigator.canShare({ files: [file] });
+  const choice = await dialog(`${text}\n${name} (${(blob.size / 1e6).toFixed(1)} MB)`,
+    [...(canShare ? [{ label: "Del / gem i Filer", value: "share", cls: "primary" }] : []), { label: "Download", value: "dl", cls: canShare ? "" : "primary" }, { label: "Luk", value: null }]);
+  if (choice === "share") { try { await navigator.share({ files: [file], title: name }); return true; } catch (e) { if (e.name !== "AbortError") toast("Deling mislykkedes – prøv Download"); return false; } }
+  if (choice === "dl") { const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000); return true; }
+  return false;
+}
+
+/* ---------------- Rapport ---------------- */
+let repUrls = [];
+async function viewReport(m) {
+  const my = renderSeq;
+  setTop("Rapport", "Print eller gem som PDF");
+  const saved = await metaGet("repOpts", {});
+  const opts = { opg: saved.opg || "", photos: saved.photos || "dev", cats: saved.cats || { devBox: true, devPipe: true, devOther: true }, withOk: saved.withOk ?? !saved.onlyDev };
+  if (my !== renderSeq) return;
+  const chk = (id, label, on) => `<button class="check ${on ? "on" : ""}" id="${id}"><span class="box">${on ? "✓" : ""}</span>${label}</button>`;
+  m.innerHTML = `
+    <label class="lbl" for="rOpg">Omfang</label>
+    <select id="rOpg"><option value="">Alle opgange</option>${[...OPG.keys()].map((o) => `<option ${opts.opg === o ? "selected" : ""}>${esc(o)}</option>`).join("")}</select>
+    <label class="lbl">Afvigelser i rapporten</label>
+    <div class="list">${Object.entries(CHECKS).map(([k, l]) => chk("rc-" + k, l, opts.cats[k])).join("")}</div>
+    <label class="lbl">Øvrige registreringer</label>
+    ${chk("rOk", "Medtag også registreringer uden afvigelse", opts.withOk)}
+    <label class="lbl" for="rPh">Billeder</label>
+    <select id="rPh"><option value="none">Ingen billeder</option><option value="dev">Kun ved afvigelser</option><option value="all">Alle billeder</option></select>
+    <div class="btnrow" style="margin-top:18px"><button class="btn primary" id="rPrint">Udskriv / gem som PDF</button></div>
+    <div class="btnrow"><button class="btn" id="rFile">Gem rapport som fil (HTML)</button></div>
+    <p class="small muted">På iPhone: tryk Udskriv, knib ud på forhåndsvisningen eller vælg Del → Gem i Filer for at få en PDF. Virker print ikke i appen, så brug "Gem rapport som fil" og åbn den i Safari.</p>
+    <div class="reppreview" id="rPrev"></div>`;
+  $("#rPh").value = opts.photos;
+  const on = (id) => $("#" + id).classList.contains("on");
+  const read = () => ({ opg: $("#rOpg").value, photos: $("#rPh").value, withOk: on("rOk"), cats: Object.fromEntries(Object.keys(CHECKS).map((k) => [k, on("rc-" + k)])) });
+  const refresh = async () => { const o = read(); await metaSet("repOpts", o); $("#rPrev").innerHTML = await reportHtml(o, false); };
+  $("#rOpg").onchange = refresh; $("#rPh").onchange = refresh;
+  m.querySelectorAll("[id^=rc-], #rOk").forEach((b) => b.onclick = () => { b.classList.toggle("on"); b.querySelector(".box").textContent = b.classList.contains("on") ? "✓" : ""; refresh(); });
+  $("#rPrint").onclick = async () => {
+    const p = $("#print"); p.innerHTML = await reportHtml(read(), false);
+    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+    window.print();
+  };
+  $("#rFile").onclick = async () => {
+    toast("Laver rapport …");
+    const body = await reportHtml(read(), true);
+    const css = [...document.styleSheets].flatMap((s) => { try { return [...s.cssRules].map((r) => r.cssText); } catch { return []; } }).filter((t) => t.startsWith(".rep")).join("\n");
+    const html = `<!DOCTYPE html><html lang="da"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>SP2 Dåsekontrol rapport ${today()}</title><style>body{margin:0;font-family:Arial,sans-serif}${css}@page{size:A4;margin:12mm}</style></head><body>${body}</body></html>`;
+    await offerFile(new Blob([html], { type: "text/html" }), `SP2-rapport-${today()}.html`, "Rapporten er klar.");
+  };
+  refresh();
+}
+const blobToDataUrl = (b) => new Promise((res) => { const r = new FileReader(); r.onload = () => res(r.result); r.readAsDataURL(b); });
+async function reportHtml(o, embed) {
+  if (!embed && repUrls.length > 400) repUrls.splice(0, 200).forEach(URL.revokeObjectURL);
+  // Valgte afvigelsestyper (dåse / rør / anden)
+  const cats = Object.keys(CHECKS).filter((k) => o.cats?.[k]);
+  const relDev = (r) => cats.some((k) => r[k]);
+  const regs = allRegsSorted(o.opg).filter((r) => o.withOk || relDev(r));
+  const opgs = o.opg ? [o.opg] : [...OPG.keys()];
+  const all = allRegsSorted(o.opg);
+  const COLS = { devBox: ["Dåse", "devBoxNote", "OK"], devPipe: ["Rør/udsparing", "devPipeNote", "OK"], devOther: ["Anden afvigelse", "devOtherNote", "–"] };
+  let h = `<div class="rep"><h1>Stejlepladsen etape 2 – registreringer</h1>
+    <div>Rapport ${new Date().toLocaleString("da-DK")} · ${o.opg ? esc(opgLabel(o.opg)) : "Alle opgange"} · ${all.length} registreringer · <span class="afv">${all.filter(relDev).length} med valgte afvigelser</span></div>
+    <div>Viser: ${cats.length ? cats.map((k) => CHECKS[k].toLowerCase()).join(", ") : "ingen afvigelsestyper valgt"}${o.withOk ? " + registreringer uden afvigelse" : ""}</div>
+    <h2>Opsummering</h2><table><tr><th>Opgang</th><th>Etage</th><th>Boliger med registrering</th><th>Registreringer</th>${cats.map((k) => `<th>${COLS[k][0]}</th>`).join("")}</tr>`;
+  for (const oid of opgs) {
+    const og = OPG.get(oid);
+    for (const f of og.floors) {
+      const us = unitsOn(oid, f).filter((u) => primaryFloor(u) === f);
+      const s = statsUnits(us); if (!s.n) continue;
+      const rr = us.flatMap((u) => regsOf(u.id));
+      h += `<tr><td>${esc(oid)}</td><td>${esc(f)}</td><td>${s.done} / ${us.length}</td><td>${s.n}</td>${cats.map((k) => { const c = rr.filter((r) => r[k]).length; return `<td class="${c ? "afv" : ""}">${c}</td>`; }).join("")}</tr>`;
+    }
+  }
+  h += `</table>`;
+  const tags = opgs.filter((x) => TAG[x] && TAG[x].trim());
+  if (tags.length) { h += `<h2>Noter om tag</h2><table>`; for (const x of tags) h += `<tr><th style="width:80px">${esc(x)}</th><td style="white-space:pre-wrap">${esc(TAG[x])}</td></tr>`; h += `</table>`; }
+  h += `<h2>Registreringer</h2>`;
+  if (!regs.length) h += `<p>Ingen registreringer at vise.</p>`;
+  let curUnit = null, n = 0;
+  const numbering = {}; for (const r of all) { numbering[r.unit] = (numbering[r.unit] || 0) + 1; r._nr = numbering[r.unit]; }
+  for (const r of regs) {
+    const u = UNITS.get(r.unit);
+    if (r.unit !== curUnit) {
+      if (curUnit) h += `</table>`;
+      curUnit = r.unit;
+      h += `<h3>${esc(u.o)} · ${esc(u.f.join("–"))} · ${esc(unitName(u))}${isProposed(u) ? " (foreslået navn)" : ""}${u.real ? ` · tegning side ${esc(u.id)}` : ""}</h3>
+        <table><tr><th style="width:34px">Nr.</th><th style="width:22%">Type / rum</th>${cats.map((k) => `<th>${COLS[k][0]}</th>`).join("")}</tr>`;
+    }
+    let ph = "";
+    if (o.photos === "all" || (o.photos === "dev" && relDev(r))) {
+      for (const pid of r.photos) {
+        const p = await getPhoto(pid); if (!p) continue;
+        let src; if (embed) src = await blobToDataUrl(p.blob); else { src = URL.createObjectURL(p.blob); repUrls.push(src); }
+        ph += `<img src="${src}" alt="">`;
+      }
+    }
+    h += `<tr><td>${r._nr}</td><td><b>${esc(typeLabel(r))}</b><br>${esc(r.room)}</td>
+      ${cats.map((k) => `<td>${r[k] ? `<span class="afv">AFVIGELSE</span>` : COLS[k][2]}${r[COLS[k][1]] ? `<br>${esc(r[COLS[k][1]])}` : ""}</td>`).join("")}</tr>
+      ${ph ? `<tr><td></td><td colspan="${1 + cats.length}"><div class="ph">${ph}</div></td></tr>` : ""}`;
+    n++;
+  }
+  if (curUnit) h += `</table>`;
+  h += `</div>`;
+  return h;
+}
+
+/* ---------------- Backup (ZIP uden komprimering) ---------------- */
+const CRC_T = (() => { const t = new Uint32Array(256); for (let n = 0; n < 256; n++) { let c = n; for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1; t[n] = c >>> 0; } return t; })();
+function crc32(u8) { let c = 0xffffffff; for (let i = 0; i < u8.length; i++) c = CRC_T[(c ^ u8[i]) & 0xff] ^ (c >>> 8); return (c ^ 0xffffffff) >>> 0; }
+async function zipBlob(files) { // files: [{name, data:Uint8Array}]
+  const enc = new TextEncoder(), parts = [], central = []; let off = 0;
+  const d = new Date(), dt = ((d.getHours() << 11) | (d.getMinutes() << 5) | (d.getSeconds() >> 1)), dd = (((d.getFullYear() - 1980) << 9) | ((d.getMonth() + 1) << 5) | d.getDate());
+  for (const f of files) {
+    const nm = enc.encode(f.name), crc = crc32(f.data), sz = f.data.length;
+    const lh = new DataView(new ArrayBuffer(30));
+    lh.setUint32(0, 0x04034b50, true); lh.setUint16(4, 20, true); lh.setUint16(6, 0x0800, true); lh.setUint16(8, 0, true);
+    lh.setUint16(10, dt, true); lh.setUint16(12, dd, true); lh.setUint32(14, crc, true); lh.setUint32(18, sz, true); lh.setUint32(22, sz, true);
+    lh.setUint16(26, nm.length, true); lh.setUint16(28, 0, true);
+    parts.push(lh.buffer, nm, f.data);
+    const ch = new DataView(new ArrayBuffer(46));
+    ch.setUint32(0, 0x02014b50, true); ch.setUint16(4, 20, true); ch.setUint16(6, 20, true); ch.setUint16(8, 0x0800, true); ch.setUint16(10, 0, true);
+    ch.setUint16(12, dt, true); ch.setUint16(14, dd, true); ch.setUint32(16, crc, true); ch.setUint32(20, sz, true); ch.setUint32(24, sz, true);
+    ch.setUint16(28, nm.length, true); ch.setUint32(42, off, true);
+    central.push(ch.buffer, nm);
+    off += 30 + nm.length + sz;
+  }
+  const cs = central.reduce((a, b) => a + b.byteLength, 0);
+  const end = new DataView(new ArrayBuffer(22));
+  end.setUint32(0, 0x06054b50, true); end.setUint16(8, files.length, true); end.setUint16(10, files.length, true);
+  end.setUint32(12, cs, true); end.setUint32(16, off, true);
+  return new Blob([...parts, ...central, end.buffer], { type: "application/zip" });
+}
+async function unzip(file) {
+  const buf = new Uint8Array(await file.arrayBuffer()), dv = new DataView(buf.buffer);
+  let e = buf.length - 22; while (e >= 0 && dv.getUint32(e, true) !== 0x06054b50) e--;
+  if (e < 0) throw new Error("Ikke en gyldig backup-fil");
+  const count = dv.getUint16(e + 10, true); let p = dv.getUint32(e + 16, true);
+  const dec = new TextDecoder(), out = {};
+  for (let i = 0; i < count; i++) {
+    if (dv.getUint32(p, true) !== 0x02014b50) throw new Error("Beskadiget backup-fil");
+    const method = dv.getUint16(p + 10, true), size = dv.getUint32(p + 20, true), nl = dv.getUint16(p + 28, true), xl = dv.getUint16(p + 30, true), cl = dv.getUint16(p + 32, true), lo = dv.getUint32(p + 42, true);
+    const name = dec.decode(buf.subarray(p + 46, p + 46 + nl));
+    if (method !== 0) throw new Error("Backup-filen er pakket om af et andet program. Brug den originale fil.");
+    const ds = lo + 30 + dv.getUint16(lo + 26, true) + dv.getUint16(lo + 28, true);
+    out[name] = buf.subarray(ds, ds + size);
+    p += 46 + nl + xl + cl;
+  }
+  return out;
+}
+async function makeBackup() {
+  toast("Laver backup …", 10000);
+  const PRIVATE = (k) => k === "session" || k === "syncInit" || k === "dirtyMeta" || k === "pendingDel" || k.startsWith("cursor:");
+  const regs = await dbGetAll("regs"), photos = await dbGetAll("photos"), meta = (await dbGetAll("meta")).filter((x) => !PRIVATE(x.key));
+  const files = [];
+  const pmeta = [];
+  for (const p of photos) { files.push({ name: `billeder/${p.id}.jpg`, data: new Uint8Array(await p.blob.arrayBuffer()) }); pmeta.push({ id: p.id, reg: p.reg, created: p.created }); }
+  const data = { app: "sp2-daasekontrol", format: 1, exported: nowIso(), regs, photos: pmeta, meta };
+  files.unshift({ name: "data.json", data: new TextEncoder().encode(JSON.stringify(data, null, 1)) });
+  const blob = await zipBlob(files);
+  $("#toast").hidden = true;
+  const ok = await offerFile(blob, `SP2-backup-${today()}.zip`, `Backup med ${regs.length} registreringer og ${photos.length} billeder er klar.`);
+  if (ok) { await metaSet("lastBackup", nowIso()); if (parseRoute()[0] === "menu") render(); }
+}
+async function restoreBackup(file) {
+  try {
+    const z = await unzip(file);
+    if (!z["data.json"]) throw new Error("Filen er ikke en SP2-backup");
+    const data = JSON.parse(new TextDecoder().decode(z["data.json"]));
+    if (data.app !== "sp2-daasekontrol") throw new Error("Filen er ikke en SP2-backup");
+    if (!(await confirmBox(`Backup fra ${fmtDate(data.exported)} med ${data.regs.length} registreringer.\n\nDen flettes ind i det, der allerede er på telefonen. Intet bliver slettet. Er samme registrering ændret begge steder, beholdes den nyeste udgave.`, "Gendan", "primary"))) return;
+    let added = 0, updated = 0, ph = 0;
+    for (const p of data.photos) {
+      if (await dbGet("photos", p.id)) continue;
+      const bytes = z[`billeder/${p.id}.jpg`]; if (!bytes) continue;
+      await dbPut("photos", { ...p, blob: new Blob([bytes.slice()], { type: "image/jpeg" }) }); ph++;
+    }
+    for (const r of data.regs) {
+      const ex = await dbGet("regs", r.id);
+      normReg(r);
+      if (!ex) { await dbPut("regs", r); added++; }
+      else if ((r.updated || "") > (ex.updated || "")) { await dbPut("regs", { ...r, photos: [...new Set([...r.photos, ...ex.photos])] }); updated++; }
+    }
+    const m = Object.fromEntries(data.meta.map((x) => [x.key, x.value]));
+    const names = await metaGet("names", {}); await metaSet("names", { ...(m.names || {}), ...names });
+    const conf = await metaGet("confirmed", {}); await metaSet("confirmed", { ...(m.confirmed || {}), ...conf });
+    const tag = await metaGet("tag", {});
+    for (const [k, v] of Object.entries(m.tag || {})) { if (!v || !v.trim()) continue; if (!tag[k] || !tag[k].trim()) tag[k] = v; else if (!tag[k].includes(v)) tag[k] = tag[k] + "\n--- fra backup ---\n" + v; }
+    await metaSet("tag", tag);
+    if (m.materials) { const cur = await metaGet("materials", {}); for (const [k, v] of Object.entries(m.materials)) if (!cur[k] || (v.updated || "") > (cur[k].updated || "")) cur[k] = v; await metaSet("materials", cur); }
+    await loadAll();
+    if (syncConfigured() && SESSION) { await markAllDirty(); syncSoon(500); }
+    await dialog(`Gendannelse færdig.\n${added} nye registreringer, ${updated} opdateret, ${ph} billeder tilføjet.`, [{ label: "OK", value: 1, cls: "primary" }]);
+    render();
+  } catch (e) { console.error(e); dialog("Kunne ikke gendanne: " + e.message, [{ label: "OK", value: 1 }]); }
+}
+
+/* ---------------- Service worker og opdatering ---------------- */
+function swVersion() {
+  return new Promise((res) => {
+    const c = navigator.serviceWorker?.controller; if (!c) return res(null);
+    const ch = new MessageChannel(); ch.port1.onmessage = (e) => res(e.data); c.postMessage("version", [ch.port2]); setTimeout(() => res(null), 1500);
+  });
+}
+async function initSW() {
+  if (!("serviceWorker" in navigator)) return;
+  let reloading = false, updateRequested = false;
+  // Genindlæs kun når brugeren selv har trykket "Opdater nu" (ikke ved første installation)
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!updateRequested || reloading) return; reloading = true; location.reload(); });
+  try {
+    const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
+    const showUpdate = (w) => {
+      $("#updateBar").hidden = false;
+      $("#btnUpdate").onclick = async () => { await saveDraft(); updateRequested = true; $("#btnUpdate").textContent = "Opdaterer …"; w.postMessage("skipWaiting"); };
+    };
+    if (reg.waiting && navigator.serviceWorker.controller) showUpdate(reg.waiting);
+    reg.addEventListener("updatefound", () => {
+      const w = reg.installing;
+      w?.addEventListener("statechange", () => { if (w.state === "installed" && navigator.serviceWorker.controller) showUpdate(w); });
+    });
+    const check = () => reg.update().catch(() => {});
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") check(); });
+    setInterval(check, 30 * 60 * 1000);
+  } catch (e) { console.warn("SW fejlede", e); }
+}
+
+/* ---------------- Start ---------------- */
+(async function start() {
+  try { await loadAll(); } catch (e) { $("#main").innerHTML = `<div class="card">Kan ikke åbne den lokale database: ${esc(e.message)}<br>Privat browsing understøttes ikke.</div>`; return; }
+  try { await initSync(); } catch (e) { console.warn(e); }
+  render();
+  initSW();
+  try { if (REGS.size) await navigator.storage?.persist?.(); } catch {}
+})();
