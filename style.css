@@ -344,7 +344,7 @@ h2 .small{text-transform:none;letter-spacing:0;font-weight:600}
 .count.has{background:var(--accent)}
 /* Bundmenu */
 #tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#fff;border-top:1.5px solid var(--line);
-  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:2px 4px max(2px, calc(var(--safe-bottom) - 16px))}
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:2px 4px max(6px, calc(var(--safe-bottom) - 8px))}
 #tabs .tab{position:relative;background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0 4px;
   color:var(--muted);font-size:12px;font-weight:600;min-height:50px}
 #tabs .tab svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
