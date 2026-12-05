@@ -330,7 +330,7 @@ function viewSearch(m) {
     $("#sRes").innerHTML = !v ? `<p class="small muted">Skriv opgang, etage og side – fx <b>K1-A 2 tv</b>, <b>I1-3 st</b> eller <b>F5</b>.</p>`
       : us.length ? us.map((u) => { const s = stats(regsOf(u.id));
         return `<button class="row" data-go="/u/${encodeURIComponent(u.id)}"><div class="main"><div class="name">${esc(u.o)} · ${esc(unitName(u))}</div>
-          <div class="sub">${esc(u.f.join(", "))} · side ${esc(u.id)}${u.k ? ` · ${esc(u.k)}` : ""}</div></div>${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`; }).join("")
+          <div class="sub">${esc(u.f.join(", "))} · side ${esc(u.id)}${u.k ? ` · ${esc(u.k)}` : ""}</div></div>${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="chev">›</span></button>`; }).join("")
       : `<p class="muted">Ingen boliger passer på „${esc(v)}“.</p>`;
   };
   q.oninput = run; run(); setTimeout(() => q.focus(), 50);
@@ -1195,8 +1195,8 @@ async function viewOpgang(m, opgId) {
     const s = statsUnits(us.filter((u) => primaryFloor(u) === f));
     const nb = us.filter((u) => u.real).length;
     h += `<button class="row" data-go="/o/${encodeURIComponent(opgId)}/e/${encodeURIComponent(f)}">
-      <div class="main"><div class="name">${esc(f)}</div><div class="sub">${nb ? `${nb} boliger` : "Ingen boliger på tegningerne"}${plansFor(opgId, f).some((p) => !p.k) ? " · 📐 etageplan" : ""}${plansFor(opgId, f).some((p) => p.k === "faelles") ? " · 👥 fællesrum" : ""}${plansFor(opgId, f).some((p) => p.k === "brand") ? " · 🔥 brandplan" : ""}${s.n ? ` · ${s.n} dåser` : ""}${f === "Tag" && TAG[opgId] ? " · har tagnoter" : ""}</div></div>
-      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`;
+      <div class="main"><div class="name">${esc(f)}</div><div class="sub">${nb ? `${nb} boliger` : "Ingen boliger på tegningerne"}${plansFor(opgId, f).some((p) => !p.k) ? " · 📐 etageplan" : ""}${plansFor(opgId, f).some((p) => p.k === "faelles") ? " · 👥 fællesrum" : ""}${plansFor(opgId, f).some((p) => p.k === "brand") ? " · 🔥 brandplan" : ""}${f === "Tag" && TAG[opgId] ? " · har tagnoter" : ""}</div></div>
+      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="chev">›</span></button>`;
   }
   h += `</div>${tagNoteHtml(opgId)}`;
   m.innerHTML = h;
@@ -1229,7 +1229,7 @@ async function viewFloor(m, opgId, floor) {
     h += `<button class="row" data-go="/u/${encodeURIComponent(u.id)}">
       <div class="main"><div class="name">${esc(unitName(u))} ${u.erhverv ? `<span class="badge">erhverv</span>` : isProposed(u) ? `<span class="badge b-prop">foreslået</span>` : ""}</div>
       <div class="sub">${u.real ? `Side ${esc(u.id)} · ${esc(u.k)}${span}` : "Uden boligtegning"}</div></div>
-      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="count ${s.n ? "has" : ""}">${s.n}</span><span class="chev">›</span></button>`;
+      ${s.dev ? `<span class="badge b-afv">${s.dev} afv.</span>` : ""}<span class="chev">›</span></button>`;
   }
   h += `</div>`;
   if (floor === "Tag") h += tagNoteHtml(opgId);
@@ -1261,7 +1261,7 @@ async function viewUnit(m, unitId) {
     h += `<button class="row" data-go="/d/${encodeURIComponent(r.id)}"><div class="main">
       <div class="name">Registrering ${i + 1} · ${esc(typeLabel(r))}</div>
       <div class="sub">${esc(r.room || "Intet rum angivet")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"}${r.by ? ` · ${esc(r.by)}` : ""}</div>
-      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : `<span class="badge b-ok">Dåse OK</span>`}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : `<span class="badge b-ok">Rør/udsp. OK</span>`}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${daluxBadge(r)}</div>
+      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${daluxBadge(r)}</div>
       </div><span class="chev">›</span></button>`;
   });
   h += `</div>`;
