@@ -407,7 +407,7 @@ body{background:var(--bg);min-height:100vh}
 .wlabel{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;background:#fff;border:1.5px solid var(--line);border-radius:14px;min-height:56px}
 .wlabel b{font-size:18px}.wlabel span{font-size:14px;color:var(--muted)}
 .hdays{display:flex;flex-direction:column;gap:6px}
-.hday{display:grid;grid-template-columns:58px 72px minmax(0,1fr);gap:8px;align-items:center;background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:6px 8px}
+.hday{display:flex;justify-content:space-between;align-items:center;width:100%;background:#fff;border:1.5px solid var(--line);border-radius:12px;padding:6px 8px 6px 12px;min-height:58px;text-align:left}
 .hday.we{background:#f7f7f5}
 .hday.today{border-color:var(--accent)}
 .hdl{display:flex;flex-direction:column;line-height:1.15}.hdl span{font-size:13px;color:var(--muted)}
@@ -424,3 +424,12 @@ body{background:var(--bg);min-height:100vh}
 .hhead span:first-child{text-align:left;padding-left:8px}
 .hfoot{background:#f3f4f1;font-weight:700}.hfoot span:first-child{text-align:left;padding-left:8px}
 .hday input{width:100%;min-width:0}
+.hval{min-width:84px;min-height:44px;display:flex;align-items:center;justify-content:center;border-radius:10px;background:#f3f4f1;font-size:20px;font-weight:800;color:var(--muted)}
+.hval.has{background:var(--accentbg);color:var(--accentdk)}
+.hpick{max-width:320px;width:100%}
+.wheel{position:relative;height:260px;margin:6px 0 8px}
+.wlist{height:100%;overflow-y:auto;scroll-snap-type:y mandatory;padding:104px 0;-webkit-overflow-scrolling:touch;scrollbar-width:none}
+.wlist::-webkit-scrollbar{display:none}
+.witem{height:52px;display:flex;align-items:center;justify-content:center;font-size:22px;font-weight:600;color:#9aa1ab;scroll-snap-align:center}
+.witem.on{font-size:30px;font-weight:800;color:var(--text)}
+.wsel{position:absolute;left:8px;right:8px;top:104px;height:52px;border-top:2px solid var(--accent);border-bottom:2px solid var(--accent);border-radius:8px;pointer-events:none;background:rgba(18,161,80,.06)}

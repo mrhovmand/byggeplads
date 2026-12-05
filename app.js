@@ -2414,29 +2414,47 @@ function viewHoursWeek(el, store, pid, name, asBoss) {
   const get = (d) => { const x = store[hoursId(pid, ymd(d))]; return x && !x.deleted ? x : null; };
   const sum = () => days.reduce((a, d) => a + ((get(d) || {}).h || 0), 0);
   el.innerHTML = weekBar() + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
-      return `<div class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}"><div class="hdl"><b>${HDAYS[i]}</b><span>${d.getDate()}/${d.getMonth() + 1}</span></div>
-        <input class="hin" data-d="${k}" inputmode="decimal" placeholder="–" value="${esc(fmtHr(x ? x.h : 0))}" aria-label="Timer ${HDAYS[i]} ${d.getDate()}/${d.getMonth() + 1}">
-        <input class="hnote" data-d="${k}" placeholder="Hvad/hvor (valgfrit)" value="${esc(x ? x.note || "" : "")}" aria-label="Note ${HDAYS[i]}"></div>`; }).join("")}</div>
-    <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>
-    <p class="small muted">Skriv fx 7,5. Gemmes af sig selv.</p>`;
+      return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS[i]} ${d.getDate()}/${d.getMonth() + 1}">
+        <span class="hdl"><b>${HDAYS[i]}</b><span>${d.getDate()}/${d.getMonth() + 1}</span></span>
+        <span class="hval${x ? " has" : ""}">${x ? fmtHr(x.h) : "–"}</span></button>`; }).join("")}</div>
+    <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>`;
   bindWeekBar(() => asBoss ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false));
-  const save = async (k) => {
-    const hEl = el.querySelector(`.hin[data-d="${k}"]`), nEl = el.querySelector(`.hnote[data-d="${k}"]`);
-    const raw = hEl.value.trim(), hv = raw === "" ? 0 : parseH(raw);
-    if (hv === null) { hEl.classList.add("bad"); return toast("Skriv timer som et tal, fx 7,5"); }
-    hEl.classList.remove("bad");
-    const id = hoursId(pid, k), old = store[id];
-    const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: hv, note: nEl.value.trim(), by: MY_NAME || "", updated: nowIso(), deleted: !hv && !nEl.value.trim() };
+  el.querySelectorAll(".hday").forEach((btn) => btn.onclick = async () => {
+    const k = btn.dataset.d, id = hoursId(pid, k), old = store[id];
+    const v = await pickHours(old && !old.deleted ? old.h : 0, btn.dataset.lbl);
+    if (v === null) return;
+    const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: v, by: MY_NAME || "", updated: nowIso(), deleted: !v };
     store[id] = x; await saveMat(x);
+    const hv = btn.querySelector(".hval"); hv.textContent = v ? fmtHr(v) : "–"; hv.classList.toggle("has", !!v);
     $("#hSum").textContent = fmtHr(sum()) || "0";
-  };
-  el.querySelectorAll(".hin,.hnote").forEach((i) => { i.onchange = () => save(i.dataset.d); i.onkeydown = (e) => { if (e.key === "Enter") i.blur(); }; });
+  });
+}
+// Rullehjul med timer i halve timer (0–16)
+function pickHours(cur, title) {
+  return new Promise((done) => {
+    const vals = []; for (let v = 0; v <= 16; v += 0.5) vals.push(v);
+    const IH = 52, ov = document.createElement("div");
+    ov.className = "calov";
+    ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
+      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${v ? fmtHr(v) : "0"}</div>`).join("")}</div></div>
+      <div class="small muted" style="text-align:center">Rul og tryk OK · 0 sletter dagen</div>
+      <div class="btnrow"><button class="btn" data-x="no">Annullér</button><button class="btn primary" data-x="ok">OK</button></div></div>`;
+    document.body.appendChild(ov);
+    const list = ov.querySelector(".wlist");
+    const idx = () => Math.max(0, Math.min(vals.length - 1, Math.round(list.scrollTop / IH)));
+    const mark = () => { const i = idx(); list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
+    requestAnimationFrame(() => { list.scrollTop = Math.max(0, vals.indexOf(Number(cur) || 0)) * IH || (cur ? 0 : vals.indexOf(7.5) * IH); mark(); });
+    list.onscroll = mark;
+    list.querySelectorAll(".witem").forEach((e, j) => e.onclick = () => list.scrollTo({ top: j * IH, behavior: "smooth" }));
+    const close = (v) => { ov.remove(); done(v); };
+    ov.onclick = (e) => { if (e.target === ov) close(null); const x = e.target.closest("[data-x]"); if (x) close(x.dataset.x === "ok" ? vals[idx()] : null); };
+  });
 }
 function hoursCsv(store, names) {
   const y = hoursWeek.getFullYear(), mo = hoursWeek.getMonth(), pre = `${y}-${String(mo + 1).padStart(2, "0")}`;
-  const rows = [["Navn", "Dato", "Uge", "Timer", "Note"]];
+  const rows = [["Navn", "Dato", "Uge", "Timer"]];
   const hs = Object.values(store).filter((x) => isHours(x) && x.date.startsWith(pre)).sort((a, b) => (names.get(a.person) || "").localeCompare(names.get(b.person) || "", "da") || a.date.localeCompare(b.date));
-  for (const x of hs) { const [yy, mm, dd] = x.date.split("-").map(Number); rows.push([names.get(x.person) || x.name, `${dd}-${mm}-${yy}`, isoWeek(new Date(yy, mm - 1, dd)), String(x.h).replace(".", ","), x.note || ""]); }
+  for (const x of hs) { const [yy, mm, dd] = x.date.split("-").map(Number); rows.push([names.get(x.person) || x.name, `${dd}-${mm}-${yy}`, isoWeek(new Date(yy, mm - 1, dd)), String(x.h).replace(".", ",")]); }
   const csv = "\ufeff" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = `Timer ${PLADS.short} ${pre}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
