@@ -331,7 +331,7 @@ html,body{font-size:17px}
 .tb-back{font-size:38px;padding:0 4px 4px;min-width:40px}
 .topbtn[hidden]{display:none}
 .tb-icon{display:flex;align-items:center;justify-content:center;background:rgba(255,255,255,.1)}
-main{padding:14px 14px calc(96px + var(--safe-bottom))}
+main{padding:14px 14px calc(76px + var(--safe-bottom))}
 h2{font-size:14px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.5px;margin:22px 2px 8px}
 h2 .small{text-transform:none;letter-spacing:0;font-weight:600}
 .btn{border-radius:14px;min-height:56px;font-size:17px;border-width:1.5px}
@@ -344,9 +344,9 @@ h2 .small{text-transform:none;letter-spacing:0;font-weight:600}
 .count.has{background:var(--accent)}
 /* Bundmenu */
 #tabs{position:fixed;left:0;right:0;bottom:0;z-index:30;background:#fff;border-top:1.5px solid var(--line);
-  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:4px 4px calc(6px + var(--safe-bottom))}
+  display:grid;grid-template-columns:repeat(5,minmax(0,1fr));padding:2px 4px max(2px, calc(var(--safe-bottom) - 16px))}
 #tabs .tab{position:relative;background:none;border:0;display:flex;flex-direction:column;align-items:center;gap:2px;padding:6px 0 4px;
-  color:var(--muted);font-size:12px;font-weight:600;min-height:56px}
+  color:var(--muted);font-size:12px;font-weight:600;min-height:50px}
 #tabs .tab svg{width:26px;height:26px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 #tabs .tab.on{color:var(--accent);font-weight:800}
 #tabs .tdot{position:absolute;top:6px;left:calc(50% + 9px);width:9px;height:9px;border-radius:50%;background:#d97706;border:2px solid #fff}
@@ -376,4 +376,4 @@ h2 .small{text-transform:none;letter-spacing:0;font-weight:600}
 .seg button.on{background:#fff;color:var(--text);box-shadow:0 1px 2px rgba(0,0,0,.08)}
 .seg i{font-style:normal;font-size:13px;background:var(--accent);color:#fff;border-radius:999px;padding:1px 7px;margin-left:4px}
 .pladscard .pname{font-size:19px;font-weight:800;margin-bottom:2px}
-#toast{bottom:calc(84px + var(--safe-bottom))}
+#toast{bottom:calc(68px + var(--safe-bottom))}
