@@ -3,7 +3,7 @@
  * røres aldrig her. Tegningerne hentes fra Stejlepladsen-appen (/sp2/tegninger/) og deler
  * cache med den, så det, der allerede er hentet i den gamle app, også virker her uden dækning.
  */
-const VERSION = "0.5.3";
+const VERSION = "0.5.4";
 const SHELL_CACHE = "bp-app-" + VERSION;
 const DATA_CACHE = "bp-data";              // /sp2/data.js og config.js: netværk først, ellers gemt kopi
 const DRAW_CACHE = "sp2-tegninger-v1";     // fælles med Stejlepladsen-appen

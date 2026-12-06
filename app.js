@@ -783,9 +783,9 @@ async function viewMaterials(m) {
   if (my !== renderSeq) return;
   const open = openMats(mats);
   const done = Object.values(mats).filter((x) => !x.kind && !x.deleted && x.done).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
-  const label = (x) => x.name ? `${x.qty ? `<b class="mqty">${esc(fmtQty(x.qty))} ${esc(x.unit || "")}</b> ` : ""}${esc(x.name)}` : esc(x.text);
+  const label = (x) => x.name ? `<span>${x.qty ? `<b class="mqty">${esc(fmtQty(x.qty))} ${esc(x.unit || "")}</b> ` : ""}${esc(x.name)}</span>` : `<span>${esc(x.text)}</span>`;
   const row = (x) => `<div class="matrow">
-      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext">${label(x)}<span class="small muted">${x.by ? esc(x.by) + " · " : ""}${fmtDate(x.created)}</span></span></button>
+      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext mline">${label(x)}</span></button>
       <button class="btn danger matdel" data-mdel="${esc(x.id)}" aria-label="Slet">✕</button></div>`;
   m.innerHTML = `
     <button class="btn primary bigadd" id="matAdd">＋ Tilføj materiale</button>
