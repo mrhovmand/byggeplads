@@ -818,7 +818,7 @@ const fmtQty = (n) => String(n).replace(".", ",");
 const MUNITS = ["stk", "m"];
 function newMatDialog(mats) {
   return new Promise((done) => {
-    let qty = 1, unit = "stk", editFav = false;
+    let qty = 1, editFav = false; const unit = "stk/m";
     const ov = document.createElement("div"); ov.className = "calov";
     // Normalt: én rulleliste pr. gruppe. "Rediger": alle favoritter som knapper med ✕
     const favHtml = () => { const fs = favsOf(mats);
@@ -829,8 +829,7 @@ function newMatDialog(mats) {
       <div class="nthead"><b>Tilføj materiale</b><button class="ntx" data-x="no" aria-label="Luk">✕</button></div>
       <div class="ntbody">
         <label class="lbl">Antal</label>
-        <div class="qtyrow"><button class="btn qbtn" id="mqMinus" aria-label="Færre">−</button><input id="mqVal" inputmode="decimal" value="1" aria-label="Antal"><button class="btn qbtn" id="mqPlus" aria-label="Flere">＋</button></div>
-        <div class="seg units">${MUNITS.map((u) => `<button data-unit="${u}" class="${u === unit ? "on" : ""}">${u}</button>`).join("")}</div>
+        <div class="qtyrow"><button class="btn qbtn" id="mqMinus" aria-label="Færre">−</button><label class="qval"><input id="mqVal" inputmode="decimal" value="1" aria-label="Antal (stk/m)"><span>stk/m</span></label><button class="btn qbtn" id="mqPlus" aria-label="Flere">＋</button></div>
         <label class="lbl" for="mqText">Hvad</label>
         <input type="text" id="mqText" placeholder="Fx 3G1,5 Qaddy, clips, skruer …" autocomplete="off" enterkeyhint="done">
         ${isBoss() ? `<button class="btn small" id="mqStar" style="margin-top:8px;width:100%">☆ Gem som favorit</button>` : ""}
@@ -841,15 +840,13 @@ function newMatDialog(mats) {
     document.body.appendChild(ov);
     const q = (s) => ov.querySelector(s);
     const setQty = (v) => { qty = Math.max(0, Math.round(v * 2) / 2); q("#mqVal").value = fmtQty(qty); };
-    const setUnit = (u) => { unit = u; ov.querySelectorAll("[data-unit]").forEach((b) => b.classList.toggle("on", b.dataset.unit === u)); };
-    q("#mqMinus").onclick = () => setQty(qty - (unit === "m" && qty > 10 ? 5 : 1));
-    q("#mqPlus").onclick = () => setQty(qty + (unit === "m" && qty >= 10 ? 5 : 1));
+    q("#mqMinus").onclick = () => setQty(qty - 1);
+    q("#mqPlus").onclick = () => setQty(qty + 1);
     q("#mqVal").onchange = () => { const v = parseFloat(q("#mqVal").value.replace(",", ".")); setQty(Number.isFinite(v) ? v : 1); };
     q("#mqVal").onfocus = () => q("#mqVal").select();
-    ov.querySelectorAll("[data-unit]").forEach((b) => b.onclick = () => setUnit(b.dataset.unit));
     const close = (v) => { ov.remove(); done(v); };
     ov.addEventListener("click", (e) => { if (e.target.closest("[data-x]")) close(false); });
-    const useFav = (f) => { q("#mqText").value = f.text; setUnit(f.unit === "m" ? "m" : "stk"); if (f.unit === "m" && qty < 10) setQty(50); };
+    const useFav = (f) => { q("#mqText").value = f.text; };
     const bindFavs = () => { ov.querySelectorAll("[data-fsel]").forEach((sel) => sel.onchange = () => {
       const f = favsOf(mats).find((x) => x.id === sel.value); if (!f) return; useFav(f);
       ov.querySelectorAll("[data-fsel]").forEach((o) => { o.closest(".fsel").classList.toggle("on", o === sel); if (o !== sel) o.value = ""; }); });
