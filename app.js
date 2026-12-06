@@ -907,6 +907,7 @@ function taskRow(x) {
   // Den grå linje: kun deadline (og hvem der krydsede af) – hvem/hvornår den blev oprettet, står inde i opgaven
   const parts = [];
   if (x.done) parts.push(`✓ ${esc(x.doneBy || "?")}, ${fmtWhen(x.doneAt)}`);
+  if (x.where) parts.push(`📍 ${esc(x.where)}`);
   if (x.deadline && !x.done) parts.push(`<span class="dl${deadlineLate(x) ? " late" : deadlineSoon(x) ? " soon" : ""}">⏰ Deadline ${esc(fmtDeadline(x.deadline))}</span>`);
   if (x.isExtra && !x.extraId) parts.push(`<span class="xtag">Ekstraarbejde</span>`);
   if ((x.note || "").trim()) parts.push("📝"); if ((x.photos || []).length) parts.push(`📷 ${x.photos.length}`); if (x.extraId) parts.push("➜ ekstraarbejde");
@@ -981,7 +982,7 @@ async function viewTasks(m) {
   const sorted = (id) => tasksIn(store, id).sort((a, b) => (a.done - b.done) || (a.deadline || "9").localeCompare(b.deadline || "9") || a.created.localeCompare(b.created));
   const addList = taskSeg === "mine" ? me : taskSeg === "faelles" ? SHARED : null;
   let h = `<div class="seg" role="tablist">${segs.map(([k, l, n]) => `<button role="tab" class="${taskSeg === k ? "on" : ""}" data-seg="${k}">${l}${n ? ` <i>${n}</i>` : ""}</button>`).join("")}</div>`;
-  if (addList && canAddTo(addList)) h += `<div class="matadd"><input type="text" id="tText" placeholder="Ny opgave${addList === SHARED ? " til Fælles" : ""} …" enterkeyhint="done" autocomplete="off"><button class="btn primary" id="tAdd">Tilføj</button></div>`;
+  h += `<button class="btn primary bigadd" id="tAdd">＋ Tilføj opgave</button>`;
   if (taskSeg === "alle") {
     for (const l of lists) {
       const all = sorted(l.id); if (!all.length && l.id !== SHARED) continue;
@@ -998,11 +999,10 @@ async function viewTasks(m) {
   m.innerHTML = h;
   bindTaskRows(m, store, () => viewTasks(m));
   m.querySelectorAll("[data-seg]").forEach((b) => b.onclick = () => { taskSeg = b.dataset.seg; viewTasks(m); });
-  const ta = $("#tAdd"); if (ta) {
-    const doAdd = async () => { const t = $("#tText").value.trim(); if (!t) return $("#tText").focus();
-      await saveMat({ id: uid(), kind: "task", list: addList, text: t, done: false, by: MY_NAME || "", created: nowIso() }); await viewTasks(m); $("#tText").focus(); };
-    ta.onclick = doAdd; $("#tText").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); doAdd(); } };
-  }
+  $("#tAdd").onclick = async () => {
+    const def = addList && canAddTo(addList) ? addList : SHARED;
+    if (await newTaskDialog(store, lists.filter((l) => canAddTo(l.id)), def)) viewTasks(m);
+  };
   const tp = $("#tPaste"); if (tp) tp.onclick = () => go("/opgaver/indsaet");
   const pe = $("#tPerson"); if (pe) pe.onclick = async () => {
     const n = (prompt("Navn på den nye person") || "").trim(); if (!n) return;
@@ -1067,6 +1067,8 @@ async function viewTask(m, id) {
     <label class="lbl">Deadline</label>
     ${edit ? `<button class="btn dlbtn${deadlineLate(x) ? " late" : ""}" id="tDl">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))}) – tryk for at ændre` : "＋ Vælg deadline (valgfri)"}</button>`
       : `<div class="small">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))})` : "Ingen deadline"}</div>`}
+    <label class="lbl" for="tWhere">Hvor</label>
+    ${edit ? `<select id="tWhere">${whereOptions(x.where)}</select>` : `<div class="small">${x.where ? `📍 ${esc(x.where)}` : "Ikke angivet"}</div>`}
     <label class="lbl" for="tNote">Beskrivelse / mere info</label>
     <textarea id="tNote" rows="4" placeholder="Fx hvor, hvad der skal bruges, hvem man skal tale med …">${esc(x.note || "")}</textarea>
     <label class="lbl">Billeder (${x.photos.length})</label>
@@ -1083,6 +1085,7 @@ async function viewTask(m, id) {
   const saveSoon = () => { clearTimeout(t); t = setTimeout(save, 700); };
   const ti = $("#tTitle"); if (ti) ti.oninput = () => { const v = ti.value.replace(/\s+/g, " ").trim(); if (v) { x.text = v; saveSoon(); } };
   $("#tNote").oninput = (e) => { x.note = e.target.value; saveSoon(); };
+  const tw = $("#tWhere"); if (tw) tw.onchange = async () => { x.where = tw.value; await save(); };
   $("#tDone").onclick = async () => { await save(); if (await toggleTaskDone(x)) viewTask(m, id); };
   const tx = $("#tIsExtra"); if (tx) tx.onclick = async () => { x.isExtra = !x.isExtra; await save(); viewTask(m, id); };
   const dlb = $("#tDl"); if (dlb) dlb.onclick = async () => {
@@ -2461,4 +2464,67 @@ function hoursCsv(store, names) {
   const csv = "\ufeff" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = `Timer ${PLADS.short} ${pre}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
+}
+
+/* ---------------- Ny opgave (popup) ---------------- */
+function whereOptions(cur) {
+  const ops = [...OPG.values()].sort((a, b) => (BUILD_ORDER[a.b] || 99) - (BUILD_ORDER[b.b] || 99) || a.id.localeCompare(b.id, "da"));
+  let h = `<option value="">Ikke angivet</option><option value="Hele pladsen"${cur === "Hele pladsen" ? " selected" : ""}>Hele pladsen</option>`;
+  let lastB = null;
+  for (const o of ops) {
+    if (o.b !== lastB) { if (lastB) h += `</optgroup>`; h += `<optgroup label="Bygning ${esc(o.b)}">`; lastB = o.b;
+      if ([...OPG.values()].filter((x) => x.b === o.b).length > 1) h += `<option value="${esc(o.b)}"${cur === o.b ? " selected" : ""}>${esc(o.b)} – hele bygningen</option>`; }
+    h += `<option value="${esc(o.id)}"${cur === o.id ? " selected" : ""}>${esc(o.id)}</option>`;
+  }
+  if (lastB) h += `</optgroup>`;
+  if (cur && !h.includes(`value="${esc(cur)}"`)) h += `<option value="${esc(cur)}" selected>${esc(cur)}</option>`;
+  return h;
+}
+function newTaskDialog(store, lists, def) {
+  return new Promise((done) => {
+    const blobs = []; let deadline = "", isExtra = false;
+    const ov = document.createElement("div");
+    ov.className = "calov";
+    ov.innerHTML = `<div class="calbox ntask" role="dialog" aria-label="Ny opgave">
+      <div class="nthead"><b>Ny opgave</b><button class="ntx" data-x="no" aria-label="Luk">✕</button></div>
+      <div class="ntbody">
+        <label class="lbl" for="ntText">Opgave</label>
+        <textarea id="ntText" rows="2" placeholder="Hvad skal laves?"></textarea>
+        <label class="lbl" for="ntWhere">Hvor</label>
+        <select id="ntWhere">${whereOptions("")}</select>
+        ${lists.length > 1 ? `<label class="lbl" for="ntList">Til</label><select id="ntList">${lists.map((l) => `<option value="${esc(l.id)}"${l.id === def ? " selected" : ""}>${esc(l.name)}</option>`).join("")}</select>` : ""}
+        <label class="lbl">Deadline</label>
+        <button class="btn dlbtn" id="ntDl">＋ Vælg deadline (valgfri)</button>
+        <button class="check" id="ntExtra" style="margin-top:12px"><span class="box"></span><span>Det er ekstraarbejde</span></button>
+        <label class="lbl" for="ntNote">Noter (valgfri)</label>
+        <textarea id="ntNote" rows="3" placeholder="Fx hvad der skal bruges, hvem man skal tale med …"></textarea>
+        <div class="thumbs" id="ntThumbs"></div>
+        <button class="btn yellow" id="ntPhoto" style="margin-top:8px">＋ Billede</button>
+        <input type="file" id="ntFile" accept="image/*" multiple hidden>
+        <div id="ntBusy" class="small" hidden><span class="spinner"></span> Komprimerer billede …</div>
+      </div>
+      <div class="btnrow ntfoot"><button class="btn" data-x="no">Annullér</button><button class="btn primary" id="ntSave">Gem opgave</button></div></div>`;
+    document.body.appendChild(ov);
+    const q = (sel) => ov.querySelector(sel);
+    setTimeout(() => q("#ntText").focus(), 50);
+    const close = (v) => { ov.remove(); done(v); };
+    ov.addEventListener("click", (e) => { const x = e.target.closest("[data-x]"); if (x) close(false); });
+    q("#ntDl").onclick = async () => {
+      const v = await pickDate(deadline); if (v === null) return; deadline = v;
+      q("#ntDl").textContent = v ? `⏰ ${fmtDeadline(v)} (${parseYmd(v).toLocaleDateString("da-DK")}) – tryk for at ændre` : "＋ Vælg deadline (valgfri)";
+    };
+    q("#ntExtra").onclick = () => { isExtra = !isExtra; q("#ntExtra").classList.toggle("on", isExtra); q("#ntExtra .box").textContent = isExtra ? "✓" : ""; };
+    const thumbs = () => { q("#ntThumbs").innerHTML = blobs.map((b, i) => `<span class="thumb"><img src="${URL.createObjectURL(b)}" alt="Billede ${i + 1}"></span>`).join(""); };
+    q("#ntPhoto").onclick = () => q("#ntFile").click();
+    q("#ntFile").onchange = (e) => addPhotoFiles(e, "#ntBusy", async (blob) => { blobs.push(blob); thumbs(); });
+    q("#ntSave").onclick = async () => {
+      const text = q("#ntText").value.replace(/\s+/g, " ").trim();
+      if (!text) { q("#ntText").focus(); return toast("Skriv hvad opgaven går ud på"); }
+      const id = uid(), photos = [];
+      for (const blob of blobs) { const pid = uid(); await dbPut("photos", { id: pid, reg: "task:" + id, blob, created: nowIso() }); photos.push(pid); }
+      const list = q("#ntList") ? q("#ntList").value : def;
+      await saveMat({ id, kind: "task", list, text, where: q("#ntWhere").value, deadline, isExtra, note: q("#ntNote").value.trim(), photos, done: false, by: MY_NAME || "", created: nowIso() });
+      toast("Opgaven er gemt"); close(true);
+    };
+  });
 }
