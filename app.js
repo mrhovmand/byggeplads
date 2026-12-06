@@ -592,7 +592,7 @@ async function viewExtra(m, id) {
     <div id="xWhoOther" ${extraWho(x) && !whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : "hidden"}><input type="text" id="xWhoName" value="${esc(whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : extraWho(x))}" placeholder="Navn" autocomplete="off"${ro}></div>
     <label class="lbl" for="xDesc">Beskrivelse – hvor og hvad er lavet</label><textarea id="xDesc" rows="5"${ro}>${esc(x.desc)}</textarea>
     <label class="lbl" for="xMats">Materialer (hvis brugt)</label><textarea id="xMats" rows="3" placeholder="Fx 1 stk. dobbelt stikkontakt, 10 m PVL 3G1,5"${ro}>${esc(x.mats)}</textarea>
-    <label class="lbl" for="xHours">Timer</label><input type="text" id="xHours" value="${esc(x.hours)}" inputmode="decimal" placeholder="Fx 1,5"${ro}>
+    <label class="lbl" for="xHours">Timer</label><button class="hval hbtn${parseH(x.hours) ? " has" : ""}" id="xHours"${ed ? "" : " disabled"}>${parseH(x.hours) ? hTxt(parseH(x.hours)) : (x.hours ? esc(x.hours) + " timer" : "Vælg timer")}</button>
     <label class="lbl">Billeder (${x.photos.length})</label>
     <div class="thumbs" id="xThumbs"></div>
     ${ed ? `<div class="btnrow"><button class="btn yellow" id="xAddPhoto">＋ Billede</button></div>
@@ -608,7 +608,9 @@ async function viewExtra(m, id) {
   const save = () => { clearTimeout(t); return saveMat(x); };
   const soon = () => { clearTimeout(t); t = setTimeout(save, 700); };
   if (ed) {
-    [["xTitle", "title"], ["xWhen", "when"], ["xDesc", "desc"], ["xMats", "mats"], ["xHours", "hours"]].forEach(([el, k]) => { $("#" + el).oninput = (e) => { x[k] = e.target.value; soon(); }; });
+    $("#xHours").onclick = async () => { const v = await pickHours(parseH(x.hours) || 0, "Timer på ekstraarbejdet"); if (v === null) return;
+      x.hours = v ? fmtHr(v) : ""; const b = $("#xHours"); b.textContent = v ? hTxt(v) : "Vælg timer"; b.classList.toggle("has", !!v); soon(); };
+    [["xTitle", "title"], ["xWhen", "when"], ["xDesc", "desc"], ["xMats", "mats"]].forEach(([el, k]) => { $("#" + el).oninput = (e) => { x[k] = e.target.value; soon(); }; });
   }
   if (ed) {
     $("#xCal").onclick = async () => {
@@ -933,18 +935,19 @@ function askHours(title) {
     const ov = document.createElement("div"); ov.className = "calov";
     ov.innerHTML = `<div class="calbox"><div class="calhead"><b>Ekstraarbejde</b></div>
       <div class="small muted" style="margin-bottom:8px">${esc(title)}</div>
-      <label class="lbl" for="ahIn">Hvor mange timer har du brugt?</label>
-      <input type="text" id="ahIn" inputmode="decimal" placeholder="Fx 1,5" autocomplete="off">
+      <label class="lbl">Hvor mange timer har du brugt?</label>
+      <button class="hval hbtn" id="ahIn">Vælg timer</button>
       <div class="btnrow"><button class="btn primary" data-ok>Gem og kryds af</button></div>
       <div class="btnrow"><button class="btn small" data-skip>Ved ikke – udfyld senere</button><button class="btn small" data-no>Fortryd</button></div></div>`;
+    let val = 0;
     const done = (v) => { ov.remove(); resolve(v); };
     ov.onclick = (e) => {
-      if (e.target.closest("[data-ok]")) { const v = $("#ahIn").value.trim(); if (!v) return $("#ahIn").focus(); return done(v); }
+      if (e.target.closest("#ahIn")) { pickHours(val || 0, "Timer brugt").then((v) => { if (v === null) return; val = v; const b = $("#ahIn"); b.textContent = v ? hTxt(v) : "Vælg timer"; b.classList.toggle("has", !!v); }); return; }
+      if (e.target.closest("[data-ok]")) { if (!val) return $("#ahIn").click(); return done(fmtHr(val)); }
       if (e.target.closest("[data-skip]")) return done("");
       if (e.target.closest("[data-no]") || e.target === ov) return done(null);
     };
-    document.body.appendChild(ov); setTimeout(() => $("#ahIn").focus(), 50);
-    $("#ahIn").onkeydown = (e) => { if (e.key === "Enter") ov.querySelector("[data-ok]").click(); };
+    document.body.appendChild(ov);
   });
 }
 // Kryds af / fjern flueben. Er opgaven ekstraarbejde, spørges om timer, og sedlen oprettes automatisk.
@@ -2470,17 +2473,18 @@ function hoursCsv(store, names) {
 // Hvor: alfabetisk – bygning, dens opgange og evt. "kld." (kun bygninger med kælder)
 function whereOptions(cur) {
   const coll = new Intl.Collator("da", { numeric: true });
-  const vals = [];
+  const groups = [];
   for (const b of [...BUILDINGS].sort(coll.compare)) {
+    const vals = [];
     const ops = [...OPG.values()].filter((o) => o.b === b).sort((x, y) => coll.compare(x.id, y.id));
     if (ops.length > 1 || !ops.length || ops[0].id !== b) vals.push(b);
     for (const o of ops) vals.push(o.id);
     if (ops.some((o) => o.floors.includes("Kælder") && plansFor(o.id, "Kælder").length)) vals.push(`${b} kld.`);
+    groups.push([b, [...new Set(vals)]]);
   }
-  const uniq = [...new Set(vals)];
-  if (cur && !uniq.includes(cur) && cur !== "Hele pladsen") uniq.push(cur);
-  return `<option value="">Ikke angivet</option><option value="Hele pladsen"${cur === "Hele pladsen" ? " selected" : ""}>Hele pladsen</option>` +
-    uniq.map((v) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(v)}</option>`).join("");
+  const all = groups.flatMap((g) => g[1]), opt = (v) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(v)}</option>`;
+  return `<option value="">Ikke angivet</option>${opt("Hele pladsen")}` + groups.map(([b, vs]) => `<optgroup label="Bygning ${esc(b)}">${vs.map(opt).join("")}</optgroup>`).join("") +
+    (cur && !all.includes(cur) && cur !== "Hele pladsen" ? opt(cur) : "");
 }
 function newTaskDialog(store, lists, def) {
   return new Promise((done) => {

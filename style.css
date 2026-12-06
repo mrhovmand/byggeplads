@@ -446,3 +446,5 @@ body{background:var(--bg);min-height:100vh}
 .ntask select,.ntask textarea{width:100%}
 #ntExtra.on,#tIsExtra.on{background:var(--accentbg);border-color:var(--accent);color:var(--accentdk)}
 #ntExtra.on .box,#tIsExtra.on .box{background:var(--accent);border-color:var(--accent);color:#fff}
+.hbtn{max-width:none;width:100%;min-height:54px;cursor:pointer}
+.hbtn:disabled{opacity:1}
