@@ -2467,18 +2467,20 @@ function hoursCsv(store, names) {
 }
 
 /* ---------------- Ny opgave (popup) ---------------- */
+// Hvor: alfabetisk – bygning, dens opgange og evt. "kld." (kun bygninger med kælder)
 function whereOptions(cur) {
-  const ops = [...OPG.values()].sort((a, b) => (BUILD_ORDER[a.b] || 99) - (BUILD_ORDER[b.b] || 99) || a.id.localeCompare(b.id, "da"));
-  let h = `<option value="">Ikke angivet</option><option value="Hele pladsen"${cur === "Hele pladsen" ? " selected" : ""}>Hele pladsen</option>`;
-  let lastB = null;
-  for (const o of ops) {
-    if (o.b !== lastB) { if (lastB) h += `</optgroup>`; h += `<optgroup label="Bygning ${esc(o.b)}">`; lastB = o.b;
-      if ([...OPG.values()].filter((x) => x.b === o.b).length > 1) h += `<option value="${esc(o.b)}"${cur === o.b ? " selected" : ""}>${esc(o.b)} – hele bygningen</option>`; }
-    h += `<option value="${esc(o.id)}"${cur === o.id ? " selected" : ""}>${esc(o.id)}</option>`;
+  const coll = new Intl.Collator("da", { numeric: true });
+  const vals = [];
+  for (const b of [...BUILDINGS].sort(coll.compare)) {
+    const ops = [...OPG.values()].filter((o) => o.b === b).sort((x, y) => coll.compare(x.id, y.id));
+    if (ops.length > 1 || !ops.length || ops[0].id !== b) vals.push(b);
+    for (const o of ops) vals.push(o.id);
+    if (ops.some((o) => o.floors.includes("Kælder") && plansFor(o.id, "Kælder").length)) vals.push(`${b} kld.`);
   }
-  if (lastB) h += `</optgroup>`;
-  if (cur && !h.includes(`value="${esc(cur)}"`)) h += `<option value="${esc(cur)}" selected>${esc(cur)}</option>`;
-  return h;
+  const uniq = [...new Set(vals)];
+  if (cur && !uniq.includes(cur) && cur !== "Hele pladsen") uniq.push(cur);
+  return `<option value="">Ikke angivet</option><option value="Hele pladsen"${cur === "Hele pladsen" ? " selected" : ""}>Hele pladsen</option>` +
+    uniq.map((v) => `<option value="${esc(v)}"${v === cur ? " selected" : ""}>${esc(v)}</option>`).join("");
 }
 function newTaskDialog(store, lists, def) {
   return new Promise((done) => {
