@@ -503,3 +503,5 @@ body{background:var(--bg);min-height:100vh}
 #btnMore.on{background:var(--accent);color:#fff}
 #crumb{color:var(--muted)}
 #subtitle{color:var(--muted)}
+/* Telefoner, hvor appen blev lagt på hjemmeskærmen med den gamle (gennemsigtige) statuslinje: mørkt felt bag klokken, så den kan læses */
+#top{background:linear-gradient(#14181f var(--safe-top), #fff var(--safe-top))}
