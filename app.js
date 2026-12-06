@@ -986,9 +986,10 @@ function taskRow(x) {
   if ((x.note || "").trim()) parts.push("📝"); if ((x.photos || []).length) parts.push(`📷 ${x.photos.length}`); if (x.extraId) parts.push("➜ ekstraarbejde");
   const meta = parts.join(" · "), extra = "";
   // Kun firkanten krydser af – teksten åbner opgaven
-  return `<div class="trow ${x.done ? "done" : ""}">
-    <button class="tbox" data-ttog="${esc(x.id)}" aria-label="${x.done ? "Fjern flueben" : "Kryds af"}"><span class="box">${x.done ? "✓" : ""}</span></button>
-    <button class="ttext" data-topen="${esc(x.id)}"><span class="mattext">${esc(x.text)}${meta ? `<span class="small muted">${meta}${extra}</span>` : ""}</span><span class="chev">›</span></button></div>`;
+  return `<div class="mrow trow2${x.done ? " done" : ""}">
+    <button class="mbox" data-ttog="${esc(x.id)}" aria-label="${x.done ? "Fjern flueben" : "Kryds af"}"><span>${x.done ? "✓" : ""}</span></button>
+    <button class="mtxt topen" data-topen="${esc(x.id)}"><span class="tt">${esc(x.text)}</span>${meta ? `<span class="tmeta">${meta}${extra}</span>` : ""}</button>
+    <span class="tchev" aria-hidden="true">›</span></div>`;
 }
 // Opret ekstraarbejde ud fra en opgave (opgaven bliver stående; sedlen lever sit eget liv)
 async function taskToExtra(x, hours = "") {
@@ -1061,11 +1062,11 @@ async function viewTasks(m) {
     for (const l of lists) {
       const all = sorted(l.id); if (!all.length && l.id !== SHARED) continue;
       h += `<div class="tsec${l.id === me ? " me" : ""}"><button class="thead" data-go="/opgaver/${encodeURIComponent(l.id)}"><b>${esc(l.name)}${l.id === me ? " (dig)" : ""}</b><span class="small muted">${openN(l.id)} åbne · åbn ›</span></button>
-        <div class="list">${all.map(taskRow).join("") || `<p class="muted small" style="margin:4px 2px">Ingen opgaver.</p>`}</div></div>`;
+        ${all.length ? `<div class="mlist">${all.map(taskRow).join("")}</div>` : `<p class="muted small" style="margin:4px 2px">Ingen opgaver.</p>`}</div>`;
     }
   } else {
     const all = sorted(addList);
-    h += `<div class="list">${all.map(taskRow).join("") || `<p class="muted">Ingen opgaver her.</p>`}</div>`;
+    h += all.length ? `<div class="mlist">${all.map(taskRow).join("")}</div>` : `<p class="muted">Ingen opgaver her.</p>`;
     if (taskSeg === "mine" && !isBoss()) h += `<p class="small muted">Morten lægger dine opgaver her. Du kan krydse af, når de er udført.</p>`;
   }
   if (isBoss()) h += `<div class="btnrow" style="margin-top:16px"><button class="btn" id="tPaste">📋 Indsæt opgaver</button><button class="btn" id="tPerson">+ Tilføj person</button></div>`;
@@ -1096,7 +1097,7 @@ async function viewTaskList(m, list) {
   m.innerHTML = `${add ? `<div class="matadd"><input type="text" id="tText" placeholder="Ny opgave …" enterkeyhint="done" autocomplete="off">
       <button class="btn primary" id="tAdd">Tilføj</button></div>` : `<p class="small muted">Morten lægger opgaverne her. Du kan krydse af, når de er udført.</p>`}
     <h2>Opgaver (${open.length} åbne${done.length ? `, ${done.length} udført` : ""})</h2>
-    <div class="list">${tasksIn(store, list).sort((a, b) => a.created.localeCompare(b.created)).map(taskRow).join("") || `<p class="muted">Ingen opgaver.</p>`}</div>
+    ${tasksIn(store, list).length ? `<div class="mlist">${tasksIn(store, list).sort((a, b) => a.created.localeCompare(b.created)).map(taskRow).join("")}</div>` : `<p class="muted">Ingen opgaver.</p>`}
     ${done.length && isBoss() ? `<div class="btnrow"><button class="btn small" id="tClear">Ryd udførte (${done.length})</button></div>` : ""}
     ${isBoss() && list !== SHARED && !DEFAULT_PEOPLE.some((n) => personId(n) === list) ? `<div class="btnrow"><button class="btn small danger" id="tRmPerson">Fjern ${esc(name)} fra opgaver</button></div>` : ""}
     ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
@@ -1131,20 +1132,21 @@ async function viewTask(m, id) {
   setTop("Opgave", listName(store, x.list));
   const lists = [...peopleOf(store).map((p) => ({ id: p.id, name: p.name })), { id: SHARED, name: "Fælles" }];
   m.innerHTML = `
-    ${edit ? `<textarea id="tTitle" class="ttitle" rows="2">${esc(x.text)}</textarea>` : `<h1 class="ttitle ro">${esc(x.text)}</h1>`}
-    <div class="small muted" style="margin:2px 2px 10px">${x.by ? `Lagt ind af ${esc(x.by)} · ` : ""}${fmtWhen(x.created)}</div>
-    <button class="check ${x.done ? "on done" : ""}" id="tDone"><span class="box">${x.done ? "✓" : ""}</span><span>${x.done ? `Udført – ${esc(x.doneBy || "?")}, ${fmtWhen(x.doneAt)}` : "Ikke udført – tryk når den er lavet"}</span></button>
-    ${edit && !x.extraId ? `<button class="check ${x.isExtra ? "on" : ""}" id="tIsExtra" style="margin-top:8px"><span class="box">${x.isExtra ? "✓" : ""}</span><span>Det er ekstraarbejde<span class="small muted" style="display:block;font-weight:400">Når den krydses af, spørger appen om timer og lægger den i ekstraarbejde</span></span></button>` : ""}
-    <div class="btnrow">${x.extraId && store[x.extraId] && !store[x.extraId].deleted
-      ? `<button class="btn" data-go="/ekstra/${encodeURIComponent(x.extraId)}">➜ Overført til ekstraarbejde nr. ${esc(store[x.extraId].nr)} – åbn</button>`
-      : `<button class="btn" id="tToExtra">➜ Overfør til ekstraarbejde</button>`}</div>
+    ${x.done ? `<div class="tdonebar">✓ Udført – ${esc(x.doneBy || "?")}, ${esc(fmtWhen(x.doneAt))}</div>` : ""}
+    <label class="lbl" for="tTitle">Opgave</label>
+    ${edit ? `<textarea id="tTitle" class="ttitle big" rows="3">${esc(x.text)}</textarea>` : `<h1 class="ttitle ro">${esc(x.text)}</h1>`}
+    <div class="small muted" style="margin:4px 2px 4px">${x.by ? `Lagt ind af ${esc(x.by)} · ` : ""}${fmtWhen(x.created)}</div>
+    <label class="lbl" for="tNote">Beskrivelse</label>
+    <textarea id="tNote" rows="4" placeholder="Fx hvad der skal bruges, hvem man skal tale med …"${edit ? "" : " readonly"}>${esc(x.note || "")}</textarea>
+    <label class="lbl" for="tWhere">Sted</label>
+    ${edit ? `<select id="tWhere">${whereOptions(x.where)}</select>` : `<div class="small">${x.where ? `📍 ${esc(x.where)}` : "Ikke angivet"}</div>`}
     <label class="lbl">Deadline</label>
     ${edit ? `<button class="btn dlbtn${deadlineLate(x) ? " late" : ""}" id="tDl">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))}) – tryk for at ændre` : "＋ Vælg deadline (valgfri)"}</button>`
       : `<div class="small">${x.deadline ? `⏰ ${esc(fmtDeadline(x.deadline))} (${esc(parseYmd(x.deadline).toLocaleDateString("da-DK"))})` : "Ingen deadline"}</div>`}
-    <label class="lbl" for="tWhere">Hvor</label>
-    ${edit ? `<select id="tWhere">${whereOptions(x.where)}</select>` : `<div class="small">${x.where ? `📍 ${esc(x.where)}` : "Ikke angivet"}</div>`}
-    <label class="lbl" for="tNote">Beskrivelse / mere info</label>
-    <textarea id="tNote" rows="4" placeholder="Fx hvor, hvad der skal bruges, hvem man skal tale med …">${esc(x.note || "")}</textarea>
+    ${edit && !x.extraId ? `<button class="check ${x.isExtra ? "on" : ""}" id="tIsExtra" style="margin-top:14px"><span class="box">${x.isExtra ? "✓" : ""}</span><span>Det er ekstraarbejde<span class="small muted" style="display:block;font-weight:400">Når den krydses af, spørger appen om timer og lægger den i ekstraarbejde</span></span></button>` : ""}
+    <div class="btnrow">${x.extraId && store[x.extraId] && !store[x.extraId].deleted
+      ? `<button class="btn" data-go="/ekstra/${encodeURIComponent(x.extraId)}">➜ Overført til ekstraarbejde nr. ${esc(store[x.extraId].nr)} – åbn</button>`
+      : `<button class="btn" id="tToExtra">➜ Overfør til ekstraarbejde</button>`}</div>
     <label class="lbl">Billeder (${x.photos.length})</label>
     <div class="thumbs" id="tThumbs"></div>
     <div class="btnrow"><button class="btn yellow" id="tAddPhoto">＋ Billede</button></div>
@@ -1160,7 +1162,6 @@ async function viewTask(m, id) {
   const ti = $("#tTitle"); if (ti) ti.oninput = () => { const v = ti.value.replace(/\s+/g, " ").trim(); if (v) { x.text = v; saveSoon(); } };
   $("#tNote").oninput = (e) => { x.note = e.target.value; saveSoon(); };
   const tw = $("#tWhere"); if (tw) tw.onchange = async () => { x.where = tw.value; await save(); };
-  $("#tDone").onclick = async () => { await save(); if (await toggleTaskDone(x)) viewTask(m, id); };
   const tx = $("#tIsExtra"); if (tx) tx.onclick = async () => { x.isExtra = !x.isExtra; await save(); viewTask(m, id); };
   const dlb = $("#tDl"); if (dlb) dlb.onclick = async () => {
     const v = await pickDate(x.deadline || ""); if (v === null) return;
