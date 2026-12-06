@@ -534,3 +534,4 @@ body{background:var(--bg);min-height:100vh}
   .rep{background:#fff;color:#000}
   img{color-scheme:light}
 }
+.trow2 .tmeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.trow2 .mtxt{min-width:0}

@@ -981,7 +981,7 @@ function taskRow(x) {
   const parts = [];
   if (x.done) parts.push(`✓ ${esc(x.doneBy || "?")}, ${fmtWhen(x.doneAt)}`);
   if (x.where) parts.push(`📍 ${esc(x.where)}`);
-  if (x.deadline && !x.done) parts.push(`<span class="dl${deadlineLate(x) ? " late" : deadlineSoon(x) ? " soon" : ""}">⏰ Deadline ${esc(fmtDeadline(x.deadline))}</span>`);
+  if (x.deadline && !x.done) parts.push(`<span class="dl${deadlineLate(x) ? " late" : deadlineSoon(x) ? " soon" : ""}">⏰ ${esc(fmtDeadline(x.deadline))}</span>`);
   if (x.isExtra && !x.extraId) parts.push(`<span class="xtag">Ekstraarbejde</span>`);
   if ((x.note || "").trim()) parts.push("📝"); if ((x.photos || []).length) parts.push(`📷 ${x.photos.length}`); if (x.extraId) parts.push("➜ ekstraarbejde");
   const meta = parts.join(" · "), extra = "";
