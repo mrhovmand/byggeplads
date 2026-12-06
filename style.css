@@ -286,9 +286,8 @@ progress{width:100%;height:18px}
 .xptime b{display:block;font-size:12pt;font-weight:600;margin-top:.8mm;min-height:5mm}
 .xpline{flex:none;font-size:12pt;font-weight:600}
 /* Deadline */
-.dl{font-weight:600;color:#555}
-.dl.soon{color:#b26a00}
-.dl.late{color:#c0202a}
+.dl{font-weight:700;color:#b26a00}
+.dl.soon,.dl.late{color:#c0202a}
 .dlbtn{text-align:left}
 .dlbtn.late{border-color:#c0202a;color:#c0202a}
 .calov{position:fixed;inset:0;z-index:70;background:rgba(0,0,0,.5);display:flex;align-items:center;justify-content:center;padding:12px}
@@ -535,3 +534,4 @@ body{background:var(--bg);min-height:100vh}
   img{color-scheme:light}
 }
 .trow2 .tmeta{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}.trow2 .mtxt{min-width:0}
+@media (prefers-color-scheme: dark){.dl{color:#ffb44d}.dl.soon,.dl.late{color:#ff7083}}

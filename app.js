@@ -924,7 +924,7 @@ function fmtDeadline(s) {
   return rel;
 }
 const deadlineLate = (x) => x.deadline && !x.done && parseYmd(x.deadline) < new Date(new Date().setHours(0, 0, 0, 0));
-const deadlineSoon = (x) => x.deadline && !x.done && !deadlineLate(x) && (parseYmd(x.deadline) - new Date(new Date().setHours(0, 0, 0, 0))) / 864e5 <= 2;
+const deadlineSoon = (x) => x.deadline && !x.done && !deadlineLate(x) && (parseYmd(x.deadline) - new Date(new Date().setHours(0, 0, 0, 0))) / 864e5 <= 1;
 // Enkel kalender: store dage, pile til måneder. Svarer med "ÅÅÅÅ-MM-DD", "" (ingen deadline) eller null (annulleret)
 // Én billedknap: uden "capture" viser telefonen selv menuen (Fotobibliotek / Tag billede / Vælg fil). Flere billeder ad gangen er tilladt.
 async function addPhotoFiles(e, busySel, store) {
