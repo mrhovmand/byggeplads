@@ -505,3 +505,32 @@ body{background:var(--bg);min-height:100vh}
 #subtitle{color:var(--muted)}
 /* Telefoner, hvor appen blev lagt på hjemmeskærmen med den gamle (gennemsigtige) statuslinje: mørkt felt bag klokken, så den kan læses */
 #top{background:linear-gradient(#14181f var(--safe-top), #fff var(--safe-top))}
+
+/* ================= Mørkt tema – følger telefonens indstilling ================= */
+@media (prefers-color-scheme: dark){
+  :root{--bg:#0e1114;--card:#1a1e24;--card2:#252b33;--text:#e9ecef;--muted:#a3abb5;--line:#343b44;
+    --blue:#e9ecef;--blue2:#c9d1d9;--accent:#1fa95b;--accentdk:#6be39b;--accentbg:#16321f;
+    --red:#ff7083;--redbg:#3a141b;--green:#6be39b;--greenbg:#16321f;--orange:#ffb44d;--orangebg:#3a2a10}
+  html{background:var(--card)}
+  body{background:var(--bg)}
+  .status,.typebtn,.chip,.sumtable,#vmsg,.dbox,.uthumbtxt,.opgbox,.tbox,.ttext,.xtable,.xpick,.calbox,.calarrow,.calday,.chips .chip,.btile,.etage,.efael,.wlabel,.hday,.htable,.hval,.qval,.fsel,.mlist,.mbox span,.btn,.check,.row,.card,.tile,.searchbox,.searchfield,input[type=text],input[type=password],input:not([type]),textarea,select,#tabs,#tabs::after,.ntx{background:var(--card);color:var(--text)}
+  .matrow .check.done,.trow.done .ttext,.xtable tfoot td,.seg,.hday.we,.hhead,.hfoot,.eplan,.bolig,.tb-icon,.uthumb{background:var(--card2)}
+  .btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+  .btn.yellow{background:var(--yellow);border-color:var(--yellow);color:#000}
+  .btn.danger{background:transparent}
+  input[type=text],input[type=password],input:not([type]),textarea,select{border-color:#4b545f}
+  .check .box{border-color:#8e98a3}
+  #top{background:linear-gradient(#000 var(--safe-top), var(--card) var(--safe-top));color:var(--text);border-bottom-color:var(--line)}
+  .topbtn:active{background:#2a3038}
+  .seg button.on{background:var(--card);color:var(--text)}
+  .mbox span{border-color:#7d8792;background:transparent}
+  .mrow.done .mbox span,.chip.fav.on,.fsel.on{}
+  .mrow.done .mbox span{background:var(--accent);border-color:var(--accent)}
+  .hval.has{border-color:#2f6b45}
+  .bolig .bafv,.efael .bafv{border-color:var(--card)}
+  .witem.on{color:var(--text)}
+  .wsel{background:rgba(31,169,91,.12)}
+  .status{border-color:var(--line)}
+  .rep{background:#fff;color:#000}
+  img{color-scheme:light}
+}
