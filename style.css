@@ -448,3 +448,16 @@ body{background:var(--bg);min-height:100vh}
 #ntExtra.on .box,#tIsExtra.on .box{background:var(--accent);border-color:var(--accent);color:#fff}
 .hbtn{max-width:none;width:100%;min-height:54px;cursor:pointer}
 .hbtn:disabled{opacity:1}
+
+/* Materialer */
+.mqty{color:var(--accentdk)}
+.qtyrow{display:grid;grid-template-columns:64px minmax(0,1fr) 64px;gap:8px}
+.qbtn{font-size:28px;padding:0;min-height:56px}
+#mqVal{text-align:center;font-size:24px;font-weight:800;min-height:56px}
+.units{margin-top:8px}
+.favhead{display:flex;justify-content:space-between;align-items:center;margin:18px 2px 4px}
+.linkbtn{background:none;border:0;color:var(--accentdk);font-weight:700;font-size:16px;min-height:40px;padding:0 6px}
+.fgrp{font-size:13px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.4px;margin:8px 2px 6px}
+.chip.fav.on{background:var(--accentbg);border-color:var(--accent);color:var(--accentdk)}
+.chip.fav.edit{border-style:dashed;color:#b3001b}
+#dialog{z-index:90}#toast{z-index:95}

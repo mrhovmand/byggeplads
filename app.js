@@ -783,27 +783,95 @@ async function viewMaterials(m) {
   if (my !== renderSeq) return;
   const open = openMats(mats);
   const done = Object.values(mats).filter((x) => !x.kind && !x.deleted && x.done).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
+  const label = (x) => x.name ? `${x.qty ? `<b class="mqty">${esc(fmtQty(x.qty))} ${esc(x.unit || "")}</b> ` : ""}${esc(x.name)}` : esc(x.text);
   const row = (x) => `<div class="matrow">
-      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext">${esc(x.text)}<span class="small muted">${x.by ? esc(x.by) + " · " : ""}${fmtDate(x.created)}</span></span></button>
+      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext">${label(x)}<span class="small muted">${x.by ? esc(x.by) + " · " : ""}${fmtDate(x.created)}</span></span></button>
       <button class="btn danger matdel" data-mdel="${esc(x.id)}" aria-label="Slet">✕</button></div>`;
   m.innerHTML = `
-    <div class="matadd"><input type="text" id="matText" placeholder="Fx 100 m PVL 3G1,5, clips, skruer …" enterkeyhint="done" autocomplete="off">
-      <button class="btn primary" id="matAdd">Tilføj</button></div>
+    <button class="btn primary bigadd" id="matAdd">＋ Tilføj materiale</button>
     <h2>Mangler (${open.length})</h2>
     <div class="list">${open.map(row).join("") || `<p class="muted">Intet på listen.</p>`}</div>
     ${done.length ? `<h2>Afkrydset (${done.length})</h2><div class="list">${done.map(row).join("")}</div>
       <div class="btnrow"><button class="btn small" id="matClear">Ryd afkrydsede</button></div>` : ""}
     ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
-  const add = async () => {
-    const t = $("#matText").value.trim(); if (!t) return $("#matText").focus();
-    await saveMat({ id: uid(), text: t, done: false, by: MY_NAME || "", created: nowIso() });
-    await viewMaterials(m); $("#matText").focus();
-  };
-  $("#matAdd").onclick = add;
-  $("#matText").onkeydown = (e) => { if (e.key === "Enter") { e.preventDefault(); add(); } };
+  $("#matAdd").onclick = async () => { if (await newMatDialog(mats)) viewMaterials(m); };
   m.querySelectorAll("[data-mtog]").forEach((b) => b.onclick = async () => { const x = mats[b.dataset.mtog]; x.done = !x.done; await saveMat(x); viewMaterials(m); });
   m.querySelectorAll("[data-mdel]").forEach((b) => b.onclick = async () => { const x = mats[b.dataset.mdel]; x.deleted = true; await saveMat(x); viewMaterials(m); });
   const c = $("#matClear"); if (c) c.onclick = async () => { if (!(await confirmBox(`Slet ${done.length} afkrydsede linjer?`, "Slet"))) return; for (const x of done) { x.deleted = true; await saveMat(x); } viewMaterials(m); };
+}
+/* Favoritter: en fast startliste + Mortens egne (kind "matfav" i den delte liste). Morten kan fjerne alle. */
+const DEFAULT_FAVS = [
+  ["Kabler", "m", ["3G1,5 Qaddy", "5G1,5 Qaddy", "7G1,5 Qaddy", "3G2,5 Qaddy", "5G2,5 Qaddy"]],
+  ["Afbrydermateriel", "stk", ["Stikkontakt 1-fag", "Stikkontakt 2-fag", "Afbryder 1-pol", "Korrespondanceafbryder", "Lampeudtag (DCL)", "Dåse"]],
+  ["Andet", "stk", ["Clips", "Strips", "Skruer"]],
+];
+const FAV_GROUPS = DEFAULT_FAVS.map((g) => g[0]);
+const favId = (t) => "fav:" + normName(t);
+function favsOf(mats) {
+  const out = new Map(); let i = 0;
+  for (const [g, unit, items] of DEFAULT_FAVS) for (const t of items) out.set(favId(t), { id: favId(t), text: t, unit, group: g, order: i++ });
+  for (const x of Object.values(mats)) if (x.kind === "matfav") { if (x.deleted) out.delete(x.id); else out.set(x.id, { order: 1000, ...out.get(x.id), ...x }); }
+  return [...out.values()];
+}
+const fmtQty = (n) => String(n).replace(".", ",");
+const MUNITS = ["stk", "m", "pk", "rl"];
+function newMatDialog(mats) {
+  return new Promise((done) => {
+    let qty = 1, unit = "stk", editFav = false;
+    const ov = document.createElement("div"); ov.className = "calov";
+    const favHtml = () => { const fs = favsOf(mats);
+      return FAV_GROUPS.concat([...new Set(fs.map((f) => f.group))].filter((g) => !FAV_GROUPS.includes(g))).map((g) => { const items = fs.filter((f) => f.group === g); if (!items.length) return "";
+        return `<div class="fgrp">${esc(g)}</div><div class="chips">${items.map((f) => `<button class="chip fav${editFav ? " edit" : ""}" data-fav="${esc(f.id)}">${esc(f.text)}${editFav ? " ✕" : ""}</button>`).join("")}</div>`; }).join(""); };
+    ov.innerHTML = `<div class="calbox ntask" role="dialog" aria-label="Tilføj materiale">
+      <div class="nthead"><b>Tilføj materiale</b><button class="ntx" data-x="no" aria-label="Luk">✕</button></div>
+      <div class="ntbody">
+        <label class="lbl">Antal</label>
+        <div class="qtyrow"><button class="btn qbtn" id="mqMinus" aria-label="Færre">−</button><input id="mqVal" inputmode="decimal" value="1" aria-label="Antal"><button class="btn qbtn" id="mqPlus" aria-label="Flere">＋</button></div>
+        <div class="seg units">${MUNITS.map((u) => `<button data-unit="${u}" class="${u === unit ? "on" : ""}">${u}</button>`).join("")}</div>
+        <label class="lbl" for="mqText">Hvad</label>
+        <input type="text" id="mqText" placeholder="Fx 3G1,5 Qaddy, clips, skruer …" autocomplete="off" enterkeyhint="done">
+        ${isBoss() ? `<button class="btn small" id="mqStar" style="margin-top:8px;width:100%">☆ Gem som favorit</button>` : ""}
+        <div class="favhead"><span class="lbl" style="margin:0">Favoritter</span>${isBoss() ? `<button class="linkbtn" id="mqEditFav">Rediger</button>` : ""}</div>
+        <div id="mqFavs">${favHtml()}</div>
+      </div>
+      <div class="btnrow ntfoot"><button class="btn" data-x="no">Annullér</button><button class="btn primary" id="mqSave">Tilføj til listen</button></div></div>`;
+    document.body.appendChild(ov);
+    const q = (s) => ov.querySelector(s);
+    const setQty = (v) => { qty = Math.max(0, Math.round(v * 2) / 2); q("#mqVal").value = fmtQty(qty); };
+    const setUnit = (u) => { unit = u; ov.querySelectorAll("[data-unit]").forEach((b) => b.classList.toggle("on", b.dataset.unit === u)); };
+    q("#mqMinus").onclick = () => setQty(qty - (unit === "m" && qty > 10 ? 5 : 1));
+    q("#mqPlus").onclick = () => setQty(qty + (unit === "m" && qty >= 10 ? 5 : 1));
+    q("#mqVal").onchange = () => { const v = parseFloat(q("#mqVal").value.replace(",", ".")); setQty(Number.isFinite(v) ? v : 1); };
+    q("#mqVal").onfocus = () => q("#mqVal").select();
+    ov.querySelectorAll("[data-unit]").forEach((b) => b.onclick = () => setUnit(b.dataset.unit));
+    const close = (v) => { ov.remove(); done(v); };
+    ov.addEventListener("click", (e) => { if (e.target.closest("[data-x]")) close(false); });
+    const bindFavs = () => ov.querySelectorAll("[data-fav]").forEach((b) => b.onclick = async () => {
+      const f = favsOf(mats).find((x) => x.id === b.dataset.fav); if (!f) return;
+      if (editFav) { if (!(await confirmBox(`Fjern „${f.text}“ fra favoritter?`, "Fjern"))) return;
+        const x = { ...(mats[f.id] || { id: f.id, kind: "matfav", text: f.text, unit: f.unit, group: f.group }), deleted: true, updated: nowIso() }; mats[f.id] = x; await saveMat(x);
+        q("#mqFavs").innerHTML = favHtml(); bindFavs(); return; }
+      q("#mqText").value = f.text; setUnit(f.unit || "stk");
+      if (f.unit === "m" && qty < 10) setQty(50);
+      ov.querySelectorAll("[data-fav]").forEach((c) => c.classList.toggle("on", c === b));
+    });
+    bindFavs();
+    const ef = q("#mqEditFav"); if (ef) ef.onclick = () => { editFav = !editFav; ef.textContent = editFav ? "Færdig" : "Rediger"; q("#mqFavs").innerHTML = favHtml(); bindFavs(); };
+    const st = q("#mqStar"); if (st) st.onclick = async () => {
+      const t = q("#mqText").value.trim(); if (!t) { q("#mqText").focus(); return toast("Skriv først hvad det er"); }
+      const g = await dialog(`Gem „${t}“ som favorit – vælg gruppe`, [...FAV_GROUPS.map((x) => ({ label: x, value: x, cls: "primary" })), { label: "Annullér", value: null }]);
+      if (!g) return;
+      const x = { id: favId(t), kind: "matfav", text: t, unit, group: g, created: nowIso(), updated: nowIso(), deleted: false };
+      mats[x.id] = x; await saveMat(x); toast("Gemt som favorit"); q("#mqFavs").innerHTML = favHtml(); bindFavs();
+    };
+    q("#mqSave").onclick = async () => {
+      const name = q("#mqText").value.replace(/\s+/g, " ").trim();
+      if (!name) { q("#mqText").focus(); return toast("Skriv hvad der mangler"); }
+      const text = `${qty ? `${fmtQty(qty)} ${unit} ` : ""}${name}`; // hele teksten – så den gamle app også kan læse linjen
+      await saveMat({ id: uid(), text, qty, unit, name, done: false, by: MY_NAME || "", created: nowIso() });
+      toast("Tilføjet"); close(true);
+    };
+  });
 }
 
 /* ---------------- Opgaver (et kort pr. person + fælles) ----------------
