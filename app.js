@@ -784,14 +784,15 @@ async function viewMaterials(m) {
   const open = openMats(mats);
   const done = Object.values(mats).filter((x) => !x.kind && !x.deleted && x.done).sort((a, b) => (b.updated || "").localeCompare(a.updated || ""));
   const label = (x) => x.name ? `<span>${x.qty ? `<b class="mqty">${esc(fmtQty(x.qty))} ${esc(x.unit || "")}</b> ` : ""}${esc(x.name)}</span>` : `<span>${esc(x.text)}</span>`;
-  const row = (x) => `<div class="matrow">
-      <button class="check ${x.done ? "on done" : ""}" data-mtog="${esc(x.id)}"><span class="box">${x.done ? "✓" : ""}</span><span class="mattext mline">${label(x)}</span></button>
-      <button class="btn danger matdel" data-mdel="${esc(x.id)}" aria-label="Slet">✕</button></div>`;
+  const row = (x) => `<div class="mrow${x.done ? " done" : ""}">
+      <button class="mbox" data-mtog="${esc(x.id)}" aria-label="${x.done ? "Fjern flueben" : "Kryds af"}"><span>${x.done ? "✓" : ""}</span></button>
+      <div class="mtxt">${label(x)}</div>
+      <button class="mdel" data-mdel="${esc(x.id)}" aria-label="Slet linjen">✕</button></div>`;
   m.innerHTML = `
     <button class="btn primary bigadd" id="matAdd">＋ Tilføj materiale</button>
     <h2>Mangler (${open.length})</h2>
-    <div class="list">${open.map(row).join("") || `<p class="muted">Intet på listen.</p>`}</div>
-    ${done.length ? `<h2>Afkrydset (${done.length})</h2><div class="list">${done.map(row).join("")}</div>
+    ${open.length ? `<div class="mlist">${open.map(row).join("")}</div>` : `<p class="muted">Intet på listen.</p>`}
+    ${done.length ? `<h2>Afkrydset (${done.length})</h2><div class="mlist">${done.map(row).join("")}</div>
       <div class="btnrow"><button class="btn small" id="matClear">Ryd afkrydsede</button></div>` : ""}
     ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
   $("#matAdd").onclick = async () => { if (await newMatDialog(mats)) viewMaterials(m); };
