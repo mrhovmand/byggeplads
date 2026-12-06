@@ -259,7 +259,7 @@ async function render() {
 /* ---------------- Forside ---------------- */
 async function viewHome(m) {
   const my = renderSeq;
-  setTop(PLADS.name, "", false, "Plads");
+  setTop(PLADS.name, "", false, "Byggeplads");
   const nudge = await backupNudge();
   const elOpen = await elUnlocked();
   if (my !== renderSeq) return;
