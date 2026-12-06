@@ -802,26 +802,29 @@ async function viewMaterials(m) {
 /* Favoritter: en fast startliste + Mortens egne (kind "matfav" i den delte liste). Morten kan fjerne alle. */
 const DEFAULT_FAVS = [
   ["Kabler", "m", ["3G1,5 Qaddy", "5G1,5 Qaddy", "7G1,5 Qaddy", "3G2,5 Qaddy", "5G2,5 Qaddy"]],
-  ["Afbrydermateriel", "stk", ["Stikkontakt 1-fag", "Stikkontakt 2-fag", "Afbryder 1-pol", "Korrespondanceafbryder", "Lampeudtag (DCL)", "Dåse"]],
-  ["Andet", "stk", ["Clips", "Strips", "Skruer"]],
+  ["Slutmontering", "stk", ["Stikkontakt 1-fag", "Stikkontakt 2-fag", "Afbryder 1-pol", "Korrespondanceafbryder", "Lampeudtag (DCL)", "Dåse"]],
+  ["Andet materiel", "stk", ["Clips", "Strips", "Skruer"]],
 ];
 const FAV_GROUPS = DEFAULT_FAVS.map((g) => g[0]);
 const favId = (t) => "fav:" + normName(t);
 function favsOf(mats) {
   const out = new Map(); let i = 0;
   for (const [g, unit, items] of DEFAULT_FAVS) for (const t of items) out.set(favId(t), { id: favId(t), text: t, unit, group: g, order: i++ });
-  for (const x of Object.values(mats)) if (x.kind === "matfav") { if (x.deleted) out.delete(x.id); else out.set(x.id, { order: 1000, ...out.get(x.id), ...x }); }
+  const OLDG = { Afbrydermateriel: "Slutmontering", Andet: "Andet materiel" };
+  for (const x of Object.values(mats)) if (x.kind === "matfav") { if (x.deleted) out.delete(x.id); else { const f = { order: 1000, ...out.get(x.id), ...x }; f.group = OLDG[f.group] || f.group; out.set(x.id, f); } }
   return [...out.values()];
 }
 const fmtQty = (n) => String(n).replace(".", ",");
-const MUNITS = ["stk", "m", "pk", "rl"];
+const MUNITS = ["stk", "m"];
 function newMatDialog(mats) {
   return new Promise((done) => {
     let qty = 1, unit = "stk", editFav = false;
     const ov = document.createElement("div"); ov.className = "calov";
+    // Normalt: én rulleliste pr. gruppe. "Rediger": alle favoritter som knapper med ✕
     const favHtml = () => { const fs = favsOf(mats);
-      return FAV_GROUPS.concat([...new Set(fs.map((f) => f.group))].filter((g) => !FAV_GROUPS.includes(g))).map((g) => { const items = fs.filter((f) => f.group === g); if (!items.length) return "";
-        return `<div class="fgrp">${esc(g)}</div><div class="chips">${items.map((f) => `<button class="chip fav${editFav ? " edit" : ""}" data-fav="${esc(f.id)}">${esc(f.text)}${editFav ? " ✕" : ""}</button>`).join("")}</div>`; }).join(""); };
+      const groups = FAV_GROUPS.concat([...new Set(fs.map((f) => f.group))].filter((g) => !FAV_GROUPS.includes(g))).map((g) => [g, fs.filter((f) => f.group === g)]).filter((g) => g[1].length);
+      if (editFav) return groups.map(([g, items]) => `<div class="fgrp">${esc(g)}</div><div class="chips">${items.map((f) => `<button class="chip fav edit" data-fav="${esc(f.id)}">${esc(f.text)} ✕</button>`).join("")}</div>`).join("");
+      return `<div class="favsel">${groups.map(([g, items]) => `<label class="fsel"><span>${esc(g)}</span><select data-fsel aria-label="${esc(g)}"><option value="">Vælg …</option>${items.map((f) => `<option value="${esc(f.id)}">${esc(f.text)}</option>`).join("")}</select></label>`).join("")}</div>`; };
     ov.innerHTML = `<div class="calbox ntask" role="dialog" aria-label="Tilføj materiale">
       <div class="nthead"><b>Tilføj materiale</b><button class="ntx" data-x="no" aria-label="Luk">✕</button></div>
       <div class="ntbody">
@@ -846,15 +849,17 @@ function newMatDialog(mats) {
     ov.querySelectorAll("[data-unit]").forEach((b) => b.onclick = () => setUnit(b.dataset.unit));
     const close = (v) => { ov.remove(); done(v); };
     ov.addEventListener("click", (e) => { if (e.target.closest("[data-x]")) close(false); });
-    const bindFavs = () => ov.querySelectorAll("[data-fav]").forEach((b) => b.onclick = async () => {
+    const useFav = (f) => { q("#mqText").value = f.text; setUnit(f.unit === "m" ? "m" : "stk"); if (f.unit === "m" && qty < 10) setQty(50); };
+    const bindFavs = () => { ov.querySelectorAll("[data-fsel]").forEach((sel) => sel.onchange = () => {
+      const f = favsOf(mats).find((x) => x.id === sel.value); if (!f) return; useFav(f);
+      ov.querySelectorAll("[data-fsel]").forEach((o) => { o.closest(".fsel").classList.toggle("on", o === sel); if (o !== sel) o.value = ""; }); });
+      ov.querySelectorAll("[data-fav]").forEach((b) => b.onclick = async () => {
       const f = favsOf(mats).find((x) => x.id === b.dataset.fav); if (!f) return;
       if (editFav) { if (!(await confirmBox(`Fjern „${f.text}“ fra favoritter?`, "Fjern"))) return;
         const x = { ...(mats[f.id] || { id: f.id, kind: "matfav", text: f.text, unit: f.unit, group: f.group }), deleted: true, updated: nowIso() }; mats[f.id] = x; await saveMat(x);
         q("#mqFavs").innerHTML = favHtml(); bindFavs(); return; }
-      q("#mqText").value = f.text; setUnit(f.unit || "stk");
-      if (f.unit === "m" && qty < 10) setQty(50);
-      ov.querySelectorAll("[data-fav]").forEach((c) => c.classList.toggle("on", c === b));
-    });
+      useFav(f);
+    }); };
     bindFavs();
     const ef = q("#mqEditFav"); if (ef) ef.onclick = () => { editFav = !editFav; ef.textContent = editFav ? "Færdig" : "Rediger"; q("#mqFavs").innerHTML = favHtml(); bindFavs(); };
     const st = q("#mqStar"); if (st) st.onclick = async () => {
