@@ -829,7 +829,7 @@ function newMatDialog(mats) {
       <div class="nthead"><b>Tilføj materiale</b><button class="ntx" data-x="no" aria-label="Luk">✕</button></div>
       <div class="ntbody">
         <label class="lbl">Antal</label>
-        <div class="qtyrow"><button class="btn qbtn" id="mqMinus" aria-label="Færre">−</button><label class="qval"><input id="mqVal" inputmode="decimal" value="1" aria-label="Antal (stk/m)"><span>stk/m</span></label><button class="btn qbtn" id="mqPlus" aria-label="Flere">＋</button></div>
+        <div class="qtyrow"><button class="btn qbtn" id="mqMinus" aria-label="Færre">−</button><input id="mqVal" inputmode="decimal" value="1" aria-label="Antal"><button class="btn qbtn" id="mqPlus" aria-label="Flere">＋</button></div>
         <label class="lbl" for="mqText">Hvad</label>
         <input type="text" id="mqText" placeholder="Fx 3G1,5 Qaddy, clips, skruer …" autocomplete="off" enterkeyhint="done">
         ${isBoss() ? `<button class="btn small" id="mqStar" style="margin-top:8px;width:100%">☆ Gem som favorit</button>` : ""}
