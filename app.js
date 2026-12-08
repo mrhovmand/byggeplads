@@ -162,7 +162,7 @@ async function setDalux(r, on) {
   REGS.set(copy.id, copy); await dbPut("regs", copy);
 }
 const CHECKS = { devBox: "Afvigelse dåse", devPipe: "Afvigelse rør/udsparing", devOther: "Anden afvigelse" };
-function stats(regs) { return { n: regs.length, dev: regs.filter(isDev).length }; }
+function stats(regs) { return { n: regs.length, dev: regs.filter((r) => isDev(r) && !r.fixed).length, fixed: regs.filter((r) => isDev(r) && r.fixed).length }; }
 function statsUnits(units) {
   let n = 0, dev = 0, done = 0;
   for (const u of units) { const s = stats(regsOf(u.id)); n += s.n; dev += s.dev; if (s.n) done++; }
@@ -263,7 +263,7 @@ async function viewHome(m) {
   const nudge = await backupNudge();
   const elOpen = await elUnlocked();
   if (my !== renderSeq) return;
-  let h = homeSyncHtml() + (nudge ? `<div class="status small">${nudge}</div>` : "");
+  let h = homeSyncHtml() + hoursReminderHtml(await metaGet("materials", {})) + (nudge ? `<div class="status small">${nudge}</div>` : "");
   h += orientHtml();
   h += `<h2>Bygninger <span class="muted small">· i byggerækkefølge</span></h2><div class="bgrid">`;
   const order = [...BUILDINGS].sort((a, b) => (BUILD_ORDER[a] || 99) - (BUILD_ORDER[b] || 99));
@@ -280,7 +280,7 @@ async function viewHome(m) {
     <div class="sub">Orienteringsplan, kabelskabe, hovedledningsdiagram, hovedudligning, fællesarealer</div></div><span class="chev">›</span></button>`;
   h += `</div>` + elHomeHtml(elOpen);
   m.innerHTML = h;
-  bindLoginCard();
+  bindLoginCard(); bindHoursReminder(m);
   bindOrient();
   m.querySelectorAll("[data-bld]").forEach((x) => x.onclick = () => openBuilding(x.dataset.bld));
 }
@@ -1345,7 +1345,7 @@ async function viewUnit(m, unitId) {
     h += `<button class="row" data-go="/d/${encodeURIComponent(r.id)}"><div class="main">
       <div class="name">Registrering ${i + 1} · ${esc(typeLabel(r))}</div>
       <div class="sub">${esc(r.room || "Intet rum angivet")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"}${r.by ? ` · ${esc(r.by)}` : ""}</div>
-      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${daluxBadge(r)}</div>
+      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${r.fixed ? `<span class="badge b-fixed">✓ Udbedret</span>` : ""}${daluxBadge(r)}</div>
       </div><span class="chev">›</span></button>`;
   });
   h += `</div>`;
@@ -1445,6 +1445,7 @@ async function viewReg(m, idOrNew, unitArg) {
       <textarea id="fPipeNote" placeholder="Note om rør/udsparing">${esc(r.devPipeNote)}</textarea></div>
     <div class="devblock">${checkHtml("devOther", CHECKS.devOther, r.devOther)}
       <textarea id="fOtherNote" placeholder="Note om anden afvigelse">${esc(r.devOtherNote)}</textarea></div>
+    <div id="fFixedWrap" ${isDev(r) ? "" : "hidden"}><button class="check fixbtn${r.fixed ? " on" : ""}" id="fFixed"><span class="box">${r.fixed ? "✓" : ""}</span><span>Udbedret${r.fixed ? `<span class="small muted" style="display:block;font-weight:400">${esc(r.fixed.by || "")} · ${esc(fmtWhen(r.fixed.at))}</span>` : `<span class="small muted" style="display:block;font-weight:400">Kryds af, når afvigelsen er rettet</span>`}</span></button></div>
 
     <label class="lbl">Billeder (${r.photos.length})</label>
     <div class="thumbs" id="thumbs"></div>
@@ -1505,7 +1506,14 @@ function viewRegRebindChecks(m, r) {
     const k = b.dataset.check; r[k] = !r[k];
     b.outerHTML = checkHtml(k, CHECKS[k], r[k]);
     viewRegRebindChecks(m, r); saveSoon();
+    const fw = $("#fFixedWrap"); if (fw) fw.hidden = !isDev(r);
   });
+  const fx = $("#fFixed"); if (fx) fx.onclick = () => {
+    r.fixed = r.fixed ? null : { by: MY_NAME || "", at: nowIso() };
+    fx.classList.toggle("on", !!r.fixed); fx.querySelector(".box").textContent = r.fixed ? "✓" : "";
+    fx.querySelector(".small").textContent = r.fixed ? `${r.fixed.by} · ${fmtWhen(r.fixed.at)}` : "Kryds af, når afvigelsen er rettet";
+    saveSoon();
+  };
 }
 const thumbUrls = [];
 async function renderThumbs() {
@@ -2440,33 +2448,38 @@ function bindWeekBar(redraw) {
   $("#wNext").onclick = () => { hoursWeek = addDays(hoursWeek, 7); redraw(); };
   $("#wNow").onclick = () => { hoursWeek = mondayOf(new Date()); redraw(); };
 }
+// Godkendelse af en uge: kind "hoursok", én pr. person pr. uge. Godkendt uge kan kun rettes af Morten.
+const okId = (pid, mon) => `hoursok:${pid.replace(/^person:/, "")}:${ymd(mon)}`;
+const weekOk = (store, pid, mon) => { const x = store[okId(pid, mon)]; return x && !x.deleted ? x : null; };
+// Påmindelse i appen: mangler der timer på hverdage i den forløbne/igangværende uge?
+function hoursMissing(store, pid) {
+  const now = new Date(), today = ymd(now), wd = (now.getDay() + 6) % 7; // 0 = mandag
+  const check = (mon, uptoIdx) => { const miss = []; for (let i = 0; i <= Math.min(uptoIdx, 4); i++) { const d = ymd(addDays(mon, i)); if (d > today) break; const x = store[hoursId(pid, d)]; if (!x || x.deleted || !x.h) miss.push(i); } return miss; };
+  const thisMon = mondayOf(now), lastMon = addDays(thisMon, -7);
+  if (wd <= 1 && !weekOk(store, pid, lastMon)) { const m = check(lastMon, 4); if (m.length) return { mon: lastMon, days: m }; }
+  if (wd >= 4) { const m = check(thisMon, 4); if (m.length) return { mon: thisMon, days: m }; }
+  return null;
+}
+function hoursReminderHtml(store) {
+  if (!MY_NAME) return "";
+  const r = hoursMissing(store, personId(MY_NAME)); if (!r) return "";
+  return `<button class="hremind" data-hweek="${ymd(r.mon)}">⏰ Husk timer for uge ${isoWeek(r.mon)} – mangler ${r.days.map((i) => HDAYS[i].toLowerCase()).join(", ")}<span>›</span></button>`;
+}
+function bindHoursReminder(m) { m.querySelectorAll("[data-hweek]").forEach((b) => b.onclick = () => { hoursWeek = parseYmd(b.dataset.hweek); hoursSeg = "mine"; go("/timer"); }); }
 async function viewHours(m, who) {
   const my = renderSeq;
   if (!hoursWeek) hoursWeek = mondayOf(new Date());
   const store = await metaGet("materials", {});
   if (my !== renderSeq) return;
-  const unlocked = isBoss() && await hoursUnlocked(store);
-  if (who && !unlocked) who = null;
   if (!MY_NAME && !who) {
     setTop("Timer", "", false, PLADS.short);
     m.innerHTML = `<div class="card"><b>Skriv dit navn først</b><div class="small muted">Timer gemmes på dit navn. Forbind med den fælles kode på forsiden.</div><div class="btnrow"><button class="btn primary" data-go="/">Til forsiden</button></div></div>`; return;
   }
   const people = peopleOf(store);
   if (who) return viewHoursWeek(m, store, who, people.find((p) => p.id === who)?.name || who.replace(/^person:/, ""), true);
-  setTop("Timer", isBoss() ? "" : "Kun dine egne timer", false, PLADS.short);
-  let h = isBoss() ? `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle 🔒</button></div>` : "";
-  if (hoursSeg === "alle" && isBoss()) {
-    if (!unlocked) {
-      m.innerHTML = h + `<div class="card"><b>🔒 Alles timer er låst</b><div class="small muted">Samme kode som oversigten over ekstraarbejde.</div>
-        <label class="lbl" for="hkIn">Kode</label><input type="password" id="hkIn" autocomplete="current-password">
-        <div class="btnrow"><button class="btn primary" id="hkGo">Lås op</button></div></div>`;
-      bindSeg(m);
-      const lock = store["extralock"] && !store["extralock"].deleted ? store["extralock"] : null;
-      if (!lock) { $("#hkGo").textContent = "Vælg kode under Ekstra › Oversigt"; $("#hkGo").onclick = () => go("/ekstra/oversigt"); return; }
-      const go_ = async () => { if ((await sha256hex(lock.salt + $("#hkIn").value)) === lock.hash) { await metaSet("extraUnlocked", lock.hash); viewHours(m); } else toast("Forkert kode"); };
-      $("#hkGo").onclick = go_; $("#hkIn").onkeydown = (e) => { if (e.key === "Enter") go_(); };
-      return;
-    }
+  setTop("Timer", "", false, PLADS.short);
+  let h = `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle</button></div>`;
+  if (hoursSeg === "alle") {
     const days = [...Array(7)].map((_, i) => ymd(addDays(hoursWeek, i)));
     const hs = Object.values(store).filter(isHours);
     const names = new Map(people.map((p) => [p.id, p.name]));
@@ -2475,31 +2488,42 @@ async function viewHours(m, who) {
     let tot = 0;
     for (const [pid, name] of names) {
       const v = days.map((d) => store[hoursId(pid, d)]).map((x) => x && !x.deleted ? x.h || 0 : 0), sum = v.reduce((a, b) => a + b, 0); tot += sum;
-      h += `<button class="hrow" data-go="/timer/${encodeURIComponent(pid)}"><span class="hn">${esc(name)}</span>${v.map((n) => `<span>${fmtHr(n)}</span>`).join("")}<span class="hs">${fmtHr(sum) || "0"}</span></button>`;
+      const ok = weekOk(store, pid, hoursWeek);
+      h += `<button class="hrow${ok ? " ok" : ""}" data-go="/timer/${encodeURIComponent(pid)}"><span class="hn">${ok ? "✓ " : ""}${esc(name)}</span>${v.map((n) => `<span>${fmtHr(n)}</span>`).join("")}<span class="hs">${fmtHr(sum) || "0"}</span></button>`;
     }
     h += `<div class="hrow hfoot"><span>I alt</span>${days.map(() => "<span></span>").join("")}<span class="hs">${fmtHr(tot) || "0"}</span></div></div>
-      <p class="small muted">Tryk på et navn for at se og rette ugen.</p>
-      <div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>`;
+      <p class="small muted">✓ = ugen er godkendt. Tryk på et navn for at se ugen${isBoss() ? ", rette og godkende" : ""}.</p>
+      ${isBoss() ? `<div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>` : ""}`;
     m.innerHTML = h; bindSeg(m); bindWeekBar(() => viewHours(m));
-    $("#hCsv").onclick = () => hoursCsv(store, names);
+    const cv = $("#hCsv"); if (cv) cv.onclick = () => hoursCsv(store, names);
     return;
   }
-  m.innerHTML = h + `<div id="hWeek"></div>`; bindSeg(m);
+  m.innerHTML = h + hoursReminderHtml(store) + `<div id="hWeek"></div>`; bindSeg(m); bindHoursReminder(m);
   viewHoursWeek($("#hWeek"), store, personId(MY_NAME), MY_NAME, false);
 }
 function bindSeg(m) { m.querySelectorAll("[data-hseg]").forEach((b) => b.onclick = () => { hoursSeg = b.dataset.hseg; viewHours(m); }); }
-function viewHoursWeek(el, store, pid, name, asBoss) {
-  if (asBoss) setTop(name, "Timer", true, "Timer › Alle");
+function viewHoursWeek(el, store, pid, name, other) {
+  if (other) setTop(name, "Timer", true, "Timer › Alle");
   const days = [...Array(7)].map((_, i) => addDays(hoursWeek, i)), today = ymd(new Date());
   const get = (d) => { const x = store[hoursId(pid, ymd(d))]; return x && !x.deleted ? x : null; };
   const sum = () => days.reduce((a, d) => a + ((get(d) || {}).h || 0), 0);
-  el.innerHTML = weekBar() + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
-      return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS_L[i]} ${d.getDate()}. ${MON_S[d.getMonth()]}">
+  const ok = weekOk(store, pid, hoursWeek);
+  const canEdit = isBoss() || (!other && !ok);
+  el.innerHTML = weekBar() + (ok ? `<div class="hokbar">✓ Uge ${isoWeek(hoursWeek)} er godkendt af ${esc(ok.by || "Morten")}${isBoss() ? "" : " – kun Morten kan rette"}</div>` : "")
+    + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
+      return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS_L[i]} ${d.getDate()}. ${MON_S[d.getMonth()]}"${canEdit ? "" : " disabled"}>
         <span class="hdl"><b>${HDAYS_L[i]}</b><span>${d.getDate()}. ${MON_S[d.getMonth()]}</span></span>
         <span class="hval${x ? " has" : ""}">${hTxt(x ? x.h : 0)}</span></button>`; }).join("")}</div>
-    <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>`;
-  bindWeekBar(() => asBoss ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false));
+    <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>
+    ${isBoss() ? `<div class="btnrow"><button class="btn ${ok ? "" : "primary"}" id="hOk">${ok ? "Fjern godkendelse" : `✓ Godkend uge ${isoWeek(hoursWeek)}`}</button></div>` : ""}`;
+  const redraw = () => other ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false);
+  bindWeekBar(redraw);
+  const okb = $("#hOk"); if (okb) okb.onclick = async () => {
+    const id = okId(pid, hoursWeek), x = { ...(store[id] || { id, kind: "hoursok", person: pid, week: ymd(hoursWeek), created: nowIso() }), by: MY_NAME || "", at: nowIso(), updated: nowIso(), deleted: !!ok };
+    store[id] = x; await saveMat(x); toast(ok ? "Godkendelse fjernet" : `Uge ${isoWeek(hoursWeek)} godkendt`); redraw();
+  };
   el.querySelectorAll(".hday").forEach((btn) => btn.onclick = async () => {
+    if (!canEdit) return;
     const k = btn.dataset.d, id = hoursId(pid, k), old = store[id];
     const v = await pickHours(old && !old.deleted ? old.h : 0, btn.dataset.lbl);
     if (v === null) return;
@@ -2507,28 +2531,6 @@ function viewHoursWeek(el, store, pid, name, asBoss) {
     store[id] = x; await saveMat(x);
     const hv = btn.querySelector(".hval"); hv.textContent = hTxt(v); hv.classList.toggle("has", !!v);
     $("#hSum").textContent = fmtHr(sum()) || "0";
-  });
-}
-// Rullehjul med timer i halve timer (0–16)
-function pickHours(cur, title) {
-  return new Promise((done) => {
-    const vals = []; for (let v = 0; v <= 16; v += 0.5) vals.push(v);
-    const IH = 52, ov = document.createElement("div");
-    ov.className = "calov";
-    ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
-      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${hTxt(v)}</div>`).join("")}</div></div>
-      <div class="small muted" style="text-align:center">Rul og tryk OK · 0 sletter dagen</div>
-      <div class="btnrow"><button class="btn" data-x="no">Annullér</button><button class="btn primary" data-x="ok">OK</button></div></div>`;
-    document.body.appendChild(ov);
-    const list = ov.querySelector(".wlist");
-    const idx = () => Math.max(0, Math.min(vals.length - 1, Math.round(list.scrollTop / IH)));
-    let last = -1;
-    const mark = () => { const i = idx(); if (i === last) return; if (last >= 0) haptic(); last = i; list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
-    requestAnimationFrame(() => { list.scrollTop = Math.max(0, vals.indexOf(Number(cur) || 0)) * IH || (cur ? 0 : vals.indexOf(7.5) * IH); mark(); });
-    list.onscroll = mark;
-    list.querySelectorAll(".witem").forEach((e, j) => e.onclick = () => list.scrollTo({ top: j * IH, behavior: "smooth" }));
-    const close = (v) => { ov.remove(); done(v); };
-    ov.onclick = (e) => { if (e.target === ov) close(null); const x = e.target.closest("[data-x]"); if (x) close(x.dataset.x === "ok" ? vals[idx()] : null); };
   });
 }
 function hoursCsv(store, names) {
