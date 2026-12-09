@@ -2475,9 +2475,11 @@ async function viewHours(m, who) {
     m.innerHTML = `<div class="card"><b>Skriv dit navn først</b><div class="small muted">Timer gemmes på dit navn. Forbind med den fælles kode på forsiden.</div><div class="btnrow"><button class="btn primary" data-go="/">Til forsiden</button></div></div>`; return;
   }
   const people = peopleOf(store);
+  if (who && !isBoss()) who = null;
   if (who) return viewHoursWeek(m, store, who, people.find((p) => p.id === who)?.name || who.replace(/^person:/, ""), true);
   setTop("Timer", "", false, PLADS.short);
-  let h = `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle</button></div>`;
+  if (!isBoss()) hoursSeg = "mine"; // "Alle" er kun for Morten
+  let h = isBoss() ? `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle</button></div>` : "";
   if (hoursSeg === "alle") {
     const days = [...Array(7)].map((_, i) => ymd(addDays(hoursWeek, i)));
     const hs = Object.values(store).filter(isHours);
@@ -2530,6 +2532,28 @@ function viewHoursWeek(el, store, pid, name, other) {
     store[id] = x; await saveMat(x);
     const hv = btn.querySelector(".hval"); hv.textContent = hTxt(v); hv.classList.toggle("has", !!v);
     $("#hSum").textContent = fmtHr(sum()) || "0";
+  });
+}
+// Rullehjul med timer i halve timer (0–16)
+function pickHours(cur, title) {
+  return new Promise((done) => {
+    const vals = []; for (let v = 0; v <= 16; v += 0.5) vals.push(v);
+    const IH = 52, ov = document.createElement("div");
+    ov.className = "calov";
+    ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
+      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${hTxt(v)}</div>`).join("")}</div></div>
+      <div class="small muted" style="text-align:center">Rul og tryk OK · 0 sletter dagen</div>
+      <div class="btnrow"><button class="btn" data-x="no">Annullér</button><button class="btn primary" data-x="ok">OK</button></div></div>`;
+    document.body.appendChild(ov);
+    const list = ov.querySelector(".wlist");
+    const idx = () => Math.max(0, Math.min(vals.length - 1, Math.round(list.scrollTop / IH)));
+    let last = -1;
+    const mark = () => { const i = idx(); if (i === last) return; if (last >= 0) haptic(); last = i; list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
+    requestAnimationFrame(() => { list.scrollTop = Math.max(0, vals.indexOf(Number(cur) || 0)) * IH || (cur ? 0 : vals.indexOf(7.5) * IH); mark(); });
+    list.onscroll = mark;
+    list.querySelectorAll(".witem").forEach((e, j) => e.onclick = () => list.scrollTo({ top: j * IH, behavior: "smooth" }));
+    const close = (v) => { ov.remove(); done(v); };
+    ov.onclick = (e) => { if (e.target === ov) close(null); const x = e.target.closest("[data-x]"); if (x) close(x.dataset.x === "ok" ? vals[idx()] : null); };
   });
 }
 function hoursCsv(store, names) {
