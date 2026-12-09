@@ -151,7 +151,7 @@ function normReg(r) {
 }
 const isDev = (r) => r.devBox || r.devPipe || r.devOther;
 // Dalux-markering: gemmer et "fingeraftryk" af indholdet, så vi kan se om registreringen er ændret bagefter
-const regSig = (r) => JSON.stringify([r.types, r.typeOther, r.room, !!r.devBox, r.devBoxNote, !!r.devPipe, r.devPipeNote, !!r.devOther, r.devOtherNote, r.photos]);
+const regSig = (r) => JSON.stringify([r.types, r.typeOther, r.room, !!r.devBox, r.devBoxNote, !!r.devPipe, r.devPipeNote, !!r.devOther, r.devOtherNote, r.photos].concat(r.ks ? [true, r.ksNote || ""] : []));
 const daluxState = (r) => !r.dalux ? "new" : r.dalux.sig === regSig(r) ? "done" : "changed";
 const daluxBadge = (r) => { const st = daluxState(r); return st === "done" ? `<span class="badge b-dlx">✓ I Dalux</span>` : st === "changed" ? `<span class="badge b-dlxc">⚠ Ændret efter Dalux</span>` : ""; };
 async function setDalux(r, on) {
@@ -419,7 +419,7 @@ function viewSite(m) {
 const fileSafe = (t) => String(t).replace(/[\\/:*?"<>|]+/g, "-").replace(/\s+/g, " ").trim();
 const nameSafe = (t) => String(t).replace(/\./g, "").replace(/[\\/:*?"<>|]+/g, "-").trim().replace(/\s+/g, "-");
 // Med i pakken: registreringer med afvigelse eller billeder
-const daluxRelevant = (r) => r.devBox || r.devPipe || r.devOther || (r.photos || []).length;
+const daluxRelevant = (r) => r.devBox || r.devPipe || r.devOther || r.ks || (r.photos || []).length;
 async function viewDalux(m) {
   const my = renderSeq;
   setTop("Dalux-pakke", "Vælg opgange");
@@ -478,7 +478,7 @@ async function buildDalux(opgs, inclDone, progress) {
       const un = unitName(u), folder = `${root}/${fileSafe(opg)}/${fileSafe(`${u.f[0]} – ${un}${u.real ? ` (side ${u.id})` : ""}`)}`;
       const base = `${nameSafe(opg)}_${nameSafe(un)}`;
       // Dalux-blokke: én pr. slags afvigelse (dåse / rør / andet) med overskrift og tekst klar til at kopiere
-      const KINDS = [["devBox", "devBoxNote", "Indstøbningsdåse"], ["devPipe", "devPipeNote", "Rør/udsparing"], ["devOther", "devOtherNote", "Andet"]];
+      const KINDS = [["devBox", "devBoxNote", "Indstøbningsdåse"], ["devPipe", "devPipeNote", "Rør/udsparing"], ["devOther", "devOtherNote", "Andet"], ["ks", "ksNote", "Kvalitetssikring (KS)"]];
       const sentence = (t) => { t = String(t || "").trim().replace(/\s+/g, " "); if (!t) return ""; t = t[0].toUpperCase() + t.slice(1); return /[.!?]$/.test(t) ? t : t + "."; };
       const blocks = KINDS.map(([k, nk, label]) => ({ k, nk, label, lines: [], pics: [] }));
       const docPics = [];
@@ -496,7 +496,7 @@ async function buildDalux(opgs, inclDone, progress) {
         let anyDev = false;
         for (const bl of blocks) if (r[bl.k]) {
           anyDev = true;
-          bl.lines.push(`${sentence(r.room || "Bolig").replace(/\.$/, "")}: ${sentence(r[bl.nk]) || sentence(`${typeLabel(r)} – afvigelse`)}`);
+          bl.lines.push(`${sentence(r.room || "Bolig").replace(/\.$/, "")}: ${sentence(r[bl.nk]) || sentence(`${typeLabel(r)} – ${bl.k === "ks" ? "kvalitetssikring" : "afvigelse"}`)}`);
           bl.pics.push(...names);
         }
         if (!anyDev) docPics.push(...names.map((n) => `${n} (${r.room || "bolig"} – ${typeLabel(r)})`));
@@ -1345,7 +1345,7 @@ async function viewUnit(m, unitId) {
     h += `<button class="row" data-go="/d/${encodeURIComponent(r.id)}"><div class="main">
       <div class="name">Registrering ${i + 1} · ${esc(typeLabel(r))}</div>
       <div class="sub">${esc(r.room || "Intet rum angivet")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"}${r.by ? ` · ${esc(r.by)}` : ""}</div>
-      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${r.fixed ? `<span class="badge b-fixed">✓ Udbedret</span>` : ""}${daluxBadge(r)}</div>
+      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${r.ks ? `<span class="badge b-fixed">Dalux KS</span>` : ""}${r.fixed ? `<span class="badge b-fixed">✓ Udbedret</span>` : ""}${daluxBadge(r)}</div>
       </div><span class="chev">›</span></button>`;
   });
   h += `</div>`;
@@ -1396,9 +1396,9 @@ async function paintUnitThumb(src) {
 let draft = null; // registrering under redigering
 function blankReg(unitId) {
   const u = UNITS.get(unitId);
-  return { id: uid(), unit: unitId, opg: u.o, floor: u.f[0], type: "", types: [], typeOther: "", room: "", devBox: false, devBoxNote: "", devPipe: false, devPipeNote: "", devOther: false, devOtherNote: "", photos: [], by: MY_NAME || "", created: nowIso(), updated: nowIso(), saved: false };
+  return { id: uid(), unit: unitId, opg: u.o, floor: u.f[0], type: "", types: [], typeOther: "", room: "", devBox: false, devBoxNote: "", devPipe: false, devPipeNote: "", devOther: false, devOtherNote: "", ks: false, ksNote: "", photos: [], by: MY_NAME || "", created: nowIso(), updated: nowIso(), saved: false };
 }
-const regHasContent = (r) => r.types.length || r.room.trim() || r.devBox || r.devPipe || r.devOther || r.devBoxNote.trim() || r.devPipeNote.trim() || r.devOtherNote.trim() || r.photos.length;
+const regHasContent = (r) => r.ks || (r.ksNote || "").trim() || r.types.length || r.room.trim() || r.devBox || r.devPipe || r.devOther || r.devBoxNote.trim() || r.devPipeNote.trim() || r.devOtherNote.trim() || r.photos.length;
 async function saveDraft() {
   if (!draft) return;
   if (!draft.saved && !regHasContent(draft)) return;
@@ -1445,6 +1445,8 @@ async function viewReg(m, idOrNew, unitArg) {
       <textarea id="fPipeNote" placeholder="Note om rør/udsparing">${esc(r.devPipeNote)}</textarea></div>
     <div class="devblock">${checkHtml("devOther", CHECKS.devOther, r.devOther)}
       <textarea id="fOtherNote" placeholder="Note om anden afvigelse">${esc(r.devOtherNote)}</textarea></div>
+    <div class="devblock ksblock">${checkHtml("ks", "", !!r.ks)}
+      <textarea id="fKsNote" placeholder="Note til KS (valgfri) – fx hvad billederne viser">${esc(r.ksNote || "")}</textarea></div>
     <div id="fFixedWrap" ${isDev(r) ? "" : "hidden"}><button class="check fixbtn${r.fixed ? " on" : ""}" id="fFixed"><span class="box">${r.fixed ? "✓" : ""}</span><span>Udbedret${r.fixed ? `<span class="small muted" style="display:block;font-weight:400">${esc(r.fixed.by || "")} · ${esc(fmtWhen(r.fixed.at))}</span>` : `<span class="small muted" style="display:block;font-weight:400">Kryds af, når afvigelsen er rettet</span>`}</span></button></div>
 
     <label class="lbl">Billeder (${r.photos.length})</label>
@@ -1477,6 +1479,7 @@ async function viewReg(m, idOrNew, unitArg) {
   $("#fBoxNote").oninput = (e) => { r.devBoxNote = e.target.value; saveSoon(); };
   $("#fPipeNote").oninput = (e) => { r.devPipeNote = e.target.value; saveSoon(); };
   $("#fOtherNote").oninput = (e) => { r.devOtherNote = e.target.value; saveSoon(); };
+  $("#fKsNote").oninput = (e) => { r.ksNote = e.target.value; saveSoon(); };
   const bd = $("#bDalux"); if (bd) bd.onclick = async () => {
     const v = await dialog(daluxState(r) === "changed" ? "Registreringen er ændret, efter den blev oprettet i Dalux." : "Registreringen er markeret som oprettet i Dalux.",
       [...(daluxState(r) === "changed" ? [{ label: "Er rettet i Dalux – markér igen", value: "re", cls: "primary" }] : []), { label: "Fjern Dalux-markering", value: "off" }, { label: "Annullér", value: null }]);
@@ -1499,12 +1502,13 @@ async function viewReg(m, idOrNew, unitArg) {
   };
 }
 function checkHtml(key, label, on) {
+  if (key === "ks") return `<button class="check ks ${on ? "on" : ""}" data-check="ks"><span class="box">${on ? "✓" : ""}</span>Dalux KS<span class="state">${on ? "KS" : ""}</span></button>`;
   return `<button class="check ${on ? "on" : ""}" data-check="${key}"><span class="box">${on ? "✓" : ""}</span>${label}<span class="state">${on ? "AFVIGELSE" : "OK"}</span></button>`;
 }
 function viewRegRebindChecks(m, r) {
   m.querySelectorAll("[data-check]").forEach((b) => b.onclick = () => {
     const k = b.dataset.check; r[k] = !r[k];
-    b.outerHTML = checkHtml(k, CHECKS[k], r[k]);
+    b.outerHTML = checkHtml(k, CHECKS[k] || "", r[k]);
     viewRegRebindChecks(m, r); saveSoon();
     const fw = $("#fFixedWrap"); if (fw) fw.hidden = !isDev(r);
   });

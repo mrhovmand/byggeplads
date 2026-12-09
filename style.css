@@ -546,3 +546,8 @@ body{background:var(--bg);min-height:100vh}
 .hrow.ok .hn{color:var(--accentdk)}
 .hday:disabled{opacity:1}
 @media (prefers-color-scheme: dark){.hremind{background:#3a2a10;color:#ffcf85;border-color:#6b4d1a}.hokbar{border-color:#2f6b45}}
+
+/* Dalux KS – grøn, for det er ikke en afvigelse */
+.check.ks.on{border-color:var(--accent);background:var(--accentbg);color:var(--accentdk)}
+.check.ks.on .box{border-color:var(--accent);background:var(--accent);color:#fff}
+.ksblock{margin-top:4px}
