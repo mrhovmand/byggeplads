@@ -277,13 +277,15 @@ async function elPutDraft(unit, i, rev, blob) {
   if (old && old !== pid && !(rec.pub && rec.pub.pid === old)) await dbDel("photos", old);
 }
 // Nye revisioner ligger sammen med appen (el/index.json + ét billede pr. bolig) og hentes med én knap.
+// Fra 0.8.2 ligger el/-mappen i byggeplads-lageret selv (før: /sp2/el/).
+const EL_BASE = new URL("./", document.baseURI).pathname;
 // En bolig hentes kun, når revisionen er nyere end både kladden og den godkendte tegning på telefonen.
 const elRevOf = (unit) => { const r = EL[unit] || {}; return Math.max(r.draft ? Number(r.draft.rev) : -1, r.pub ? Number(r.pub.rev) : -1); };
 async function elFetchNew() {
   if (!navigator.onLine) return toast("Du er offline – prøv igen med dækning");
   toast("Ser efter nye tegninger …", 15000);
   try {
-    const r = await fetch(window.BP_BASE + "el/index.json?t=" + Date.now(), { cache: "no-store" }); if (!r.ok) throw new Error("Listen over tegninger kunne ikke hentes");
+    const r = await fetch(EL_BASE + "el/index.json?t=" + Date.now(), { cache: "no-store" }); if (!r.ok) throw new Error("Listen over tegninger kunne ikke hentes");
     const idx = await r.json();
     const items = Object.entries(idx.units || {}).filter(([unit, i]) => UNITS.has(unit) && UNITS.get(unit).real && Number(i.rev) > elRevOf(unit));
     $("#toast").hidden = true;
@@ -293,7 +295,7 @@ async function elFetchNew() {
     let n = 0;
     for (const [unit, i] of items) {
       toast(`Henter ${++n} af ${items.length} …`, 20000);
-      const f = await fetch((/^\//.test(i.file) ? "" : window.BP_BASE) + i.file + "?t=" + Date.now(), { cache: "no-store" }); if (!f.ok) throw new Error(`${unit} kunne ikke hentes`);
+      const f = await fetch((/^\//.test(i.file) ? "" : EL_BASE) + i.file + "?t=" + Date.now(), { cache: "no-store" }); if (!f.ok) throw new Error(`${unit} kunne ikke hentes`);
       await elPutDraft(unit, i, i.rev, new Blob([await f.arrayBuffer()], { type: "image/jpeg" }));
     }
     $("#toast").hidden = true; toast(`${items.length} tegning${items.length === 1 ? "" : "er"} hentet som kladde`, 3000); render();

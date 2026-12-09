@@ -3,7 +3,7 @@
  * røres aldrig her. Tegningerne hentes fra Stejlepladsen-appen (/sp2/tegninger/) og deler
  * cache med den, så det, der allerede er hentet i den gamle app, også virker her uden dækning.
  */
-const VERSION = "0.8.1";
+const VERSION = "0.8.2";
 const SHELL_CACHE = "bp-app-" + VERSION;
 const DATA_CACHE = "bp-data";              // /sp2/data.js og config.js: netværk først, ellers gemt kopi
 const DRAW_CACHE = "sp2-tegninger-v1";     // fælles med Stejlepladsen-appen
@@ -50,7 +50,7 @@ self.addEventListener("fetch", (e) => {
     })());
     return;
   }
-  if (!url.pathname.startsWith(new URL("./", self.registration.scope).pathname)) return; // /sp2/el/ m.m. går direkte
+  if (!url.pathname.startsWith(new URL("./", self.registration.scope).pathname)) return; // /sp2/ (data, config) går direkte
   e.respondWith((async () => {
     const c = await caches.open(SHELL_CACHE);
     if (req.mode === "navigate") return (await c.match("index.html")) || fetch(req);
