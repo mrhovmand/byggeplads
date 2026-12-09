@@ -1,15 +1,30 @@
 /* Byggeplads – service worker
  * NY VERSION: ret kun VERSION og upload. Registreringer og billeder ligger i IndexedDB og
- * røres aldrig her. Tegningerne hentes fra Stejlepladsen-appen (/sp2/tegninger/) og deler
- * cache med den, så det, der allerede er hentet i den gamle app, også virker her uden dækning.
+ * røres aldrig her. Fra 0.9.0 ligger tegninger, data.js og config.js i appens egen mappe.
+ * Tegninger, der allerede er hentet fra den gamle app (/sp2/tegninger/), flyttes over i
+ * cachen under den nye adresse, så de ikke skal hentes igen.
  */
-const VERSION = "0.8.2";
+const VERSION = "0.9.0";
 const SHELL_CACHE = "bp-app-" + VERSION;
-const DATA_CACHE = "bp-data";              // /sp2/data.js og config.js: netværk først, ellers gemt kopi
-const DRAW_CACHE = "sp2-tegninger-v1";     // fælles med Stejlepladsen-appen
+const DATA_CACHE = "bp-data";              // data.js og config.js: netværk først, ellers gemt kopi
+const DRAW_CACHE = "sp2-tegninger-v1";     // samme navn som i den gamle app, så hentede tegninger genbruges
 const SHELL = ["./", "index.html", "style.css", "base.js", "app.js", "sync.js", "el.js", "manifest.webmanifest",
   "ikoner/icon-192.png", "ikoner/icon-512.png", "ikoner/apple-touch-icon.png"];
-const DATA = ["/sp2/data.js", "/sp2/config.js"];
+const ROOT = new URL("./", self.registration.scope).pathname;   // fx /byggeplads/
+const OLD = "/sp2/";                       // den gamle apps mappe
+const DATA = [ROOT + "data.js", ROOT + "config.js"];
+// Flyt tegninger hentet fra den gamle app over på den nye adresse (kopiér, slet så den gamle nøgle)
+async function moveOldDrawings() {
+  try {
+    const c = await caches.open(DRAW_CACHE);
+    for (const k of await c.keys()) {
+      const u = new URL(k.url); if (!u.pathname.startsWith(OLD + "tegninger/")) continue;
+      const nu = u.origin + ROOT + u.pathname.slice(OLD.length);
+      if (!(await c.match(nu))) { const r = await c.match(k); if (r) await c.put(nu, r); }
+      await c.delete(k);
+    }
+  } catch {}
+}
 
 self.addEventListener("install", (e) => {
   e.waitUntil((async () => {
@@ -22,6 +37,7 @@ self.addEventListener("install", (e) => {
 self.addEventListener("activate", (e) => {
   e.waitUntil((async () => {
     for (const k of await caches.keys()) if (k.startsWith("bp-app-") && k !== SHELL_CACHE) await caches.delete(k); // kun vores egne
+    await moveOldDrawings();
     await self.clients.claim();
   })());
 });
@@ -38,6 +54,7 @@ self.addEventListener("fetch", (e) => {
     e.respondWith((async () => {
       const c = await caches.open(DRAW_CACHE);
       const hit = await c.match(req, { ignoreSearch: true }); if (hit) return hit;
+      if (url.pathname.startsWith(ROOT)) { const old = await c.match(url.origin + OLD + url.pathname.slice(ROOT.length), { ignoreSearch: true }); if (old) return old; }
       const r = await fetch(req); if (r.ok) c.put(req, r.clone()); return r;
     })());
     return;
@@ -50,7 +67,7 @@ self.addEventListener("fetch", (e) => {
     })());
     return;
   }
-  if (!url.pathname.startsWith(new URL("./", self.registration.scope).pathname)) return; // /sp2/ (data, config) går direkte
+  if (!url.pathname.startsWith(new URL("./", self.registration.scope).pathname)) return;
   e.respondWith((async () => {
     const c = await caches.open(SHELL_CACHE);
     if (req.mode === "navigate") return (await c.match("index.html")) || fetch(req);

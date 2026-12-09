@@ -1,9 +1,9 @@
 /* Byggeplads – fælles kilde.
- * Tegninger, data.js og config.js ligger i Stejlepladsen-appen (/sp2/), så begge apps altid
- * viser de samme revisioner. Alle tegningsstier i data.js er relative til /sp2/; her får de
- * den fulde sti. Kaldes lige efter data.js. */
+ * Tegninger, data.js og config.js ligger fra 0.9.0 i appens egen mappe (før: i den gamle
+ * Stejlepladsen-app, /sp2/). Alle tegningsstier i data.js er relative; her får de den fulde
+ * sti. Kaldes lige efter data.js. */
 (function () {
-  const BASE = window.BP_BASE = "/sp2/";
+  const BASE = window.BP_BASE = new URL("./", document.baseURI).pathname;
   const fix = (s) => typeof s === "string" && /^(tegninger|el)\//.test(s) ? BASE + s : s;
   const walk = (v, depth) => {
     if (depth > 6 || !v || typeof v !== "object") return v;

@@ -11,7 +11,7 @@ const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 
 const nowIso = () => new Date().toISOString();
 const fmtDate = (iso) => { if (!iso) return ""; const d = new Date(iso); return d.toLocaleDateString("da-DK") + " " + d.toLocaleTimeString("da-DK", { hour: "2-digit", minute: "2-digit" }); };
 // Pladsen appen viser. Senere: én pr. byggeplads, valgt under "Mere".
-const PLADS = { id: "sp2", name: "Stejlepladsen etape 2", short: "Stejlepladsen", sub: "Etape 2", old: "/sp2/" };
+const PLADS = { id: "sp2", name: "Stejlepladsen etape 2", short: "Stejlepladsen", sub: "Etape 2" };
 const APP_NAME = "Byggeplads";
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`; };
 let toastT;
@@ -1618,8 +1618,7 @@ async function viewMenu(m) {
     <h2>Plads</h2>
     <div class="card pladscard"><div class="pname">${esc(PLADS.name)}</div>
       <div class="small muted">${BUILDINGS.length} bygninger · ${[...UNITS.values()].filter((u) => u.real).length} boliger${MY_NAME ? ` · du er logget ind som <b>${esc(MY_NAME)}</b>` : ""}</div>
-      <div class="small muted" style="margin-top:6px">Flere pladser kommer her, når de er samlet ind med indsamlings-appen.</div>
-      <div class="btnrow"><a class="btn small" href="${esc(PLADS.old)}">Åbn den gamle app</a></div></div>
+      <div class="small muted" style="margin-top:6px">Flere pladser kommer her, når de er samlet ind med indsamlings-appen.</div></div>
     <h2>Offline</h2>
     <div class="card"><div>Tegninger på telefonen: <b id="cCount">${cached} / ${total}</b></div>
       <progress id="cProg" max="${total}" value="${cached}"></progress>
