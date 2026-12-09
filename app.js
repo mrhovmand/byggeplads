@@ -2509,7 +2509,7 @@ function viewHoursWeek(el, store, pid, name, other) {
   const sum = () => days.reduce((a, d) => a + ((get(d) || {}).h || 0), 0);
   const ok = weekOk(store, pid, hoursWeek);
   const canEdit = isBoss() || (!other && !ok);
-  el.innerHTML = weekBar() + (ok ? `<div class="hokbar">✓ Uge ${isoWeek(hoursWeek)} er godkendt af ${esc(ok.by || "Morten")}${isBoss() ? "" : " – kun Morten kan rette"}</div>` : "")
+  el.innerHTML = weekBar() + (ok ? `<div class="hokbar">✓ Uge ${isoWeek(hoursWeek)} er godkendt og lukket</div>` : "")
     + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
       return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS_L[i]} ${d.getDate()}. ${MON_S[d.getMonth()]}"${canEdit ? "" : " disabled"}>
         <span class="hdl"><b>${HDAYS_L[i]}</b><span>${d.getDate()}. ${MON_S[d.getMonth()]}</span></span>
