@@ -741,39 +741,43 @@ async function extraPdfBlob(xs) {
   const today_ = new Date().toLocaleDateString("da-DK");
   for (const x of xs) {
     const ops = [], imgs = [];
-    const T = (str, px, py, size, bold, gray) => ops.push(`BT ${gray ? "0.42 0.45 0.42 rg" : "0.1 0.12 0.1 rg"} /${bold ? "F2" : "F1"} ${size} Tf ${px.toFixed(2)} ${py.toFixed(2)} Td ${pdfStr(str)} Tj ET`);
-    const R = (rx, ry, rw, rh) => ops.push(`0.75 0.78 0.75 RG 0.8 w ${rx.toFixed(2)} ${ry.toFixed(2)} ${rw.toFixed(2)} ${rh.toFixed(2)} re S`);
-    const proj = extraProj(x);
-    let y = PDF_H - M; // y = toppen af næste element
+    // Farver og typografi som arbejdsseddel 143 (Chromium-udskriften): sort streg under hovedet, ingen ramme om nummeret
+    const COL = { ink: "0.07 0.07 0.07", text: "0.17 0.17 0.17", mute: "0.42 0.42 0.42", line: "0.80 0.80 0.80" };
+    const T = (str, px, py, size, bold, col = "ink", sp = 0) => ops.push(`BT ${COL[col]} rg /${bold ? "F2" : "F1"} ${size} Tf ${sp ? sp + " Tc " : ""}${px.toFixed(2)} ${py.toFixed(2)} Td ${pdfStr(str)} Tj ${sp ? "0 Tc " : ""}ET`);
+    const W = (str, size, bold, sp = 0) => pdfMeasure(str, size, bold) + sp * Math.max(0, [...str].length - 1);
+    const TR = (str, rx, py, size, bold, col, sp = 0) => T(str, rx - W(str, size, bold, sp), py, size, bold, col, sp);
+    const HL = (hy, w, col = "line") => ops.push(`${COL[col]} RG ${w} w ${M} ${hy.toFixed(2)} m ${(PDF_W - M).toFixed(2)} ${hy.toFixed(2)} l S`);
+    const R = (rx, ry, rw, rh, r = 5) => { const k = 0.5523 * r, f = (v) => v.toFixed(2);
+      ops.push(`${COL.line} RG 0.75 w ${f(rx + r)} ${f(ry)} m ${f(rx + rw - r)} ${f(ry)} l ${f(rx + rw - r + k)} ${f(ry)} ${f(rx + rw)} ${f(ry + r - k)} ${f(rx + rw)} ${f(ry + r)} c ${f(rx + rw)} ${f(ry + rh - r)} l ${f(rx + rw)} ${f(ry + rh - r + k)} ${f(rx + rw - r + k)} ${f(ry + rh)} ${f(rx + rw - r)} ${f(ry + rh)} c ${f(rx + r)} ${f(ry + rh)} l ${f(rx + r - k)} ${f(ry + rh)} ${f(rx)} ${f(ry + rh - r + k)} ${f(rx)} ${f(ry + rh - r)} c ${f(rx)} ${f(ry + r)} l ${f(rx)} ${f(ry + r - k)} ${f(rx + r - k)} ${f(ry)} ${f(rx + r)} ${f(ry)} c S`); };
+    const proj = extraProj(x), nr = String(x.nr ?? "");
+    let y = PDF_H - 34; // y = toppen af næste element
     // Hoved
-    T(proj, M, y - 12, 11, false, true);
-    T("Ekstraarbejde", M, y - 38, 24, true);
-    const nr = String(x.nr ?? ""), nw = Math.max(70, pdfMeasure(nr, 28, true) + 30);
-    ops.push(`0.07 0.63 0.31 RG 1.5 w ${(PDF_W - M - nw).toFixed(2)} ${(y - 48).toFixed(2)} ${nw.toFixed(2)} 48 re S`);
-    T("Nr.", PDF_W - M - nw + 8, y - 14, 9, false, true);
-    T(nr, PDF_W - M - nw / 2 - pdfMeasure(nr, 28, true) / 2, y - 40, 28, true);
-    y -= 66;
-    for (const l of pdfWrap(x.title || "Uden overskrift", 16, CW, true).slice(0, 2)) { T(l, M, y - 14, 16, true); y -= 20; }
-    y -= 8;
+    T(proj.toUpperCase(), M, y - 8, 7.5, false, "text", 1.6);
+    T("Ekstraarbejde", M, y - 32, 22, false, "text");
+    TR("NR.", PDF_W - M, y - 8, 6.5, false, "mute", 1.4);
+    TR(nr, PDF_W - M, y - 33, 26, true, "ink");
+    y -= 44; HL(y, 1.8, "ink"); y -= 12;
+    for (const l of pdfWrap(x.title || "Uden overskrift", 14.5, CW, true).slice(0, 2)) { T(l, M, y - 14, 14.5, true); y -= 19; }
+    y -= 16;
     // Billeder
     const pids = (x.photos || []).slice(0, 4);
     for (const pid of pids) { const p = await getPhoto(pid); if (p) { const j = await pdfJpeg(p.blob); if (j) imgs.push(j); } }
     // Felter: fast højde til linjen, resten fordeles som i HTML-udgaven
-    const footH = 24, lineH = 44, gap = 10, labelH = 14;
+    const footH = 30, lineH = 32, gap = 14, labelH = 13;
     const secs = [
       { label: "BESKRIVELSE AF ARBEJDET", text: x.desc, grow: imgs.length ? 1 : 2 },
       { label: "MATERIALER", text: x.mats, grow: 1 },
-      { label: "DATO, TIMER OG UDFØRT AF", text: extraLine(x), fixed: lineH },
+      { label: "DATO, TIMER OG UDFØRT AF", text: extraLine(x), fixed: lineH, strong: true },
       ...(imgs.length ? [{ label: "BILLEDER", img: true, grow: 2 }] : []),
     ];
     const avail = y - (M + footH) - secs.length * (labelH + gap) - secs.filter((s) => s.fixed).reduce((a, s) => a + s.fixed, 0);
     const growSum = secs.reduce((a, s) => a + (s.grow || 0), 0);
     for (const s of secs) {
       const h = s.fixed || Math.max(40, (avail * s.grow) / growSum);
-      T(s.label, M, y - 9, 8, true, true); y -= labelH;
+      T(s.label, M, y - 7, 6.5, false, "mute", 1.4); y -= labelH;
       R(M, y - h, CW, h);
       if (s.img) {
-        const n = imgs.length, cols = n === 1 ? 1 : 2, rows = n <= 2 ? 1 : 2, pad = 6;
+        const n = imgs.length, cols = n === 1 ? 1 : 2, rows = n <= 2 ? 1 : 2, pad = 8;
         const cw = (CW - pad * (cols + 1)) / cols, ch = (h - pad * (rows + 1)) / rows;
         imgs.forEach((im, i) => {
           const c = i % cols, r = Math.floor(i / cols), sc = Math.min(cw / im.w, ch / im.h);
@@ -782,18 +786,22 @@ async function extraPdfBlob(xs) {
           const name = "Im" + (images.length + 1); images.push(im);
           ops.push(`q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${dx.toFixed(2)} ${dy.toFixed(2)} cm /${name} Do Q`);
         });
+      } else if (s.strong) {
+        T(s.text || "", M + 10, y - h / 2 - 3.5, 10, true, "ink");
       } else {
-        let size = 11, lines;
-        for (;;) { lines = pdfWrap(s.text || "", size, CW - 16); if (lines.length * size * 1.3 <= h - 12 || size <= 7) break; size -= 0.5; }
-        const max = Math.floor((h - 12) / (size * 1.3));
-        lines.slice(0, max).forEach((l, i) => T(l, M + 8, y - 8 - size - i * size * 1.3, size));
+        const txt = String(s.text || "").replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
+        let size = 9.5, lines;
+        for (;;) { lines = pdfWrap(txt, size, CW - 22); if (lines.length * size * 1.75 <= h - 18 || size <= 6.5) break; size -= 0.5; }
+        const lh = size * 1.75, max = Math.floor((h - 18) / lh);
+        lines.slice(0, max).forEach((l, i) => T(l, M + 11, y - 11 - size - i * lh, size, false, "text"));
       }
       y -= h + gap;
     }
     // Fod
+    HL(M + 16, 0.6);
     const extra = (x.photos || []).length > 4 ? ` · ${x.photos.length - 4} billede(r) mere i appen` : "";
-    T(`${proj} · Ekstraarbejde nr. ${nr}`, M, M, 8, false, true);
-    const right = `Udskrevet ${today_}${extra}`; T(right, PDF_W - M - pdfMeasure(right, 8), M, 8, false, true);
+    T(`${proj} · Ekstraarbejde nr. ${nr}`, M, M + 2, 7, false, "mute", 0.3);
+    TR(`Udskrevet ${today_}${extra}`, PDF_W - M, M + 2, 7, false, "mute", 0.3);
     pages.push({ ops, first: images.length - imgs.length, count: imgs.length });
   }
   // Saml filen
