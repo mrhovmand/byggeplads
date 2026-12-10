@@ -537,7 +537,9 @@ async function buildDalux(opgs, inclDone, progress) {
 const isExtra = (x) => x.kind === "extra" && !x.deleted;
 const extrasOf = (store, withArchived = false) => Object.values(store).filter((x) => isExtra(x) && (withArchived || !x.archived)).sort((a, b) => (b.nr || 0) - (a.nr || 0) || b.created.localeCompare(a.created));
 // Næste nummer = højeste nummer blandt sedler der findes (også arkiverede) + 1. Slettede sedler tæller ikke, så nummeret bliver ledigt igen.
-const nextExtraNr = (store) => Object.values(store).filter((x) => x.kind === "extra" && !x.deleted).reduce((n, x) => Math.max(n, Number(x.nr) || 0), 0) + 1;
+// Sedler, der hører til en anden byggeplads (x.proj), tæller ikke med i nummereringen her
+const extraProj = (x) => (x.proj || "").trim() || PLADS.name;
+const nextExtraNr = (store) => Object.values(store).filter((x) => x.kind === "extra" && !x.deleted && extraProj(x) === PLADS.name).reduce((n, x) => Math.max(n, Number(x.nr) || 0), 0) + 1;
 const canEditExtra = (x) => isBoss() || (x.by && normName(x.by) === normName(MY_NAME));
 const hoursOf = (x) => { const v = parseFloat(String(x.hours || "").replace(",", ".")); return isFinite(v) ? v : 0; };
 const fmtH = (h) => (Math.round(h * 100) / 100).toString().replace(".", ",");
@@ -563,7 +565,7 @@ async function viewExtras(m) {
   m.innerHTML = `<div class="btnrow"><button class="btn primary" id="xNew">＋ Opret ekstraarbejde</button></div>
     ${isBoss() ? `<div class="btnrow"><button class="btn" data-go="/ekstra/oversigt">📊 Oversigt (timer) 🔒</button></div>` : ""}
     <div class="list">${xs.map((x) => `<button class="row" data-go="/ekstra/${encodeURIComponent(x.id)}"><div class="main">
-      <div class="name">Nr. ${esc(x.nr)} – ${esc(x.title || "(uden overskrift)")}</div>
+      <div class="name">Nr. ${esc(x.nr)} – ${esc(x.title || "(uden overskrift)")}${extraProj(x) !== PLADS.name ? ` <span class="badge">${esc(extraProj(x))}</span>` : ""}</div>
       <div class="sub">${esc(extraWho(x) || "?")}${x.when ? ` · ${esc(x.when)}` : ""}${x.hours ? ` · ${esc(x.hours)} t` : ""}${(x.photos || []).length ? ` · 📷 ${x.photos.length}` : ""}</div></div><span class="chev">›</span></button>`).join("") || `<p class="muted">Ingen sedler endnu.</p>`}</div>
     ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
   $("#xNew").onclick = async () => {
@@ -583,7 +585,10 @@ async function viewExtra(m, id) {
   const ed = canEditExtra(x), ro = ed ? "" : " readonly";
   setTop(`Ekstraarbejde nr. ${x.nr}`, x.by ? `Oprettet af ${x.by}` : "");
   m.innerHTML = `
-    ${isBoss() ? `<label class="lbl" for="xNr">Nummer</label><input type="number" id="xNr" value="${esc(x.nr)}" inputmode="numeric">` : ""}
+    ${isBoss() ? `<label class="lbl" for="xNr">Nummer</label><input type="number" id="xNr" value="${esc(x.nr)}" inputmode="numeric">
+      <label class="lbl" for="xProj">Byggeplads på sedlen</label><input type="text" id="xProj" list="xProjList" value="${esc(extraProj(x))}">
+      <datalist id="xProjList"><option value="Stejlepladsen etape 2"><option value="Stejlepladsen etape 1"></datalist>
+      <div class="small muted">Står der en anden plads end ${esc(PLADS.name)}, tæller sedlens nummer ikke med i nummereringen her.</div>` : ""}
     <label class="lbl" for="xTitle">Overskrift</label><input type="text" id="xTitle" value="${esc(x.title)}" placeholder="Fx Ekstra stikkontakt i skur"${ro}>
     <label class="lbl" for="xWhen">Dato eller uge</label>
     <div class="matadd"><input type="text" id="xWhen" value="${esc(x.when)}" placeholder="Fx 24.11.2026 eller uge 48"${ro}>${ed ? `<button class="btn" id="xCal" aria-label="Vælg dato i kalender">📅</button>` : ""}</div>
@@ -627,6 +632,7 @@ async function viewExtra(m, id) {
     });
     $("#xWhoName").oninput = (e) => { x.who = e.target.value.trim(); soon(); };
   }
+  const pj = $("#xProj"); if (pj) pj.oninput = () => { x.proj = pj.value.trim() === PLADS.name ? "" : pj.value.trim(); soon(); };
   const nr = $("#xNr"); if (nr) nr.oninput = () => { const v = parseInt(nr.value); if (v > 0) { x.nr = v; setTop(`Ekstraarbejde nr. ${v}`, x.by ? `Oprettet af ${x.by}` : ""); soon(); } };
   const thumbs = async () => {
     const box = $("#xThumbs"); if (!box) return; box.innerHTML = "";
@@ -671,14 +677,14 @@ async function extraPagesHtml(xs) {
     for (const pid of (x.photos || []).slice(0, 4)) { const p = await getPhoto(pid); if (p) imgs.push(await blobToDataUrl(p.blob)); }
     // Felterne strækkes, så siden altid er fyldt: med billeder deles pladsen, uden billeder får teksten det hele
     h += `<section class="xp">
-      <div class="xptop"><div><div class="xpproj">Stejlepladsen etape 2</div><div class="xpkind">Ekstraarbejde</div></div>
+      <div class="xptop"><div><div class="xpproj">${esc(extraProj(x))}</div><div class="xpkind">Ekstraarbejde</div></div>
         <div class="xpnr"><span>Nr.</span><b>${esc(x.nr)}</b></div></div>
       <div class="xptitle">${esc(x.title || "Uden overskrift")}</div>
       <div class="xpsec ${imgs.length ? "grow1" : "grow2"}"><div class="xplabel">Beskrivelse af arbejdet</div><div class="xpfield">${nl(x.desc)}</div></div>
       <div class="xpsec grow1"><div class="xplabel">Materialer</div><div class="xpfield">${nl(x.mats)}</div></div>
       <div class="xpsec"><div class="xplabel">Dato, timer og udført af</div><div class="xpfield xpline">${esc(extraLine(x)) || "&nbsp;"}</div></div>
       ${imgs.length ? `<div class="xpsec grow2"><div class="xplabel">Billeder</div><div class="xpimgs n${imgs.length}">${imgs.map((u) => `<div><img src="${u}" alt=""></div>`).join("")}</div></div>` : ""}
-      <div class="xpfoot"><span>Stejlepladsen etape 2 · Ekstraarbejde nr. ${esc(x.nr)}</span><span>Udskrevet ${new Date().toLocaleDateString("da-DK")}${(x.photos || []).length > 4 ? ` · ${x.photos.length - 4} billede(r) mere i appen` : ""}</span></div>
+      <div class="xpfoot"><span>${esc(extraProj(x))} · Ekstraarbejde nr. ${esc(x.nr)}</span><span>Udskrevet ${new Date().toLocaleDateString("da-DK")}${(x.photos || []).length > 4 ? ` · ${x.photos.length - 4} billede(r) mere i appen` : ""}</span></div>
     </section>`;
   }
   return h;
@@ -720,7 +726,7 @@ async function viewExtraOverview(m) {
   m.innerHTML = `<div class="btnrow"><button class="btn small" id="xArchTog">${showArch ? "Skjul arkiverede" : "Vis også arkiverede"}</button><button class="btn small" id="xPickAll">Vælg alle</button></div>
     <div class="xtable"><table><thead><tr><th class="c">✓</th><th>Nr.</th><th>Overskrift</th><th>Dato/uge</th><th class="r">Timer</th><th>Af</th></tr></thead><tbody>
     ${xs.map((x) => `<tr class="${x.archived ? "arch" : ""}"><td class="c"><button class="xpick ${picked.has(x.id) ? "on" : ""}" data-xpick="${esc(x.id)}" aria-label="Vælg nr. ${esc(x.nr)}">${picked.has(x.id) ? "✓" : ""}</button></td>
-      <td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.nr)}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.title || "")}${x.archived ? ` <span class="badge">arkiveret</span>` : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.when || "")}</td><td class="r" data-go="/ekstra/${encodeURIComponent(x.id)}">${x.hours ? esc(fmtH(hoursOf(x))) : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWho(x))}</td></tr>`).join("")}
+      <td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.nr)}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.title || "")}${x.archived ? ` <span class="badge">arkiveret</span>` : ""}${extraProj(x) !== PLADS.name ? ` <span class="badge">${esc(extraProj(x))}</span>` : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.when || "")}</td><td class="r" data-go="/ekstra/${encodeURIComponent(x.id)}">${x.hours ? esc(fmtH(hoursOf(x))) : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWho(x))}</td></tr>`).join("")}
     </tbody><tfoot><tr><td></td><td></td><td><b>I alt</b></td><td></td><td class="r"><b>${fmtH(total)}</b></td><td></td></tr></tfoot></table></div>
     <div class="btnrow"><button class="btn primary" id="xPdf">🖨️ PDF af valgte (én A4 pr. seddel)</button></div>
     <div class="btnrow"><button class="btn" id="xPdfFile">Gem valgte som fil (HTML)</button><button class="btn" id="xArchSel">🗄️ Arkivér valgte</button></div>
