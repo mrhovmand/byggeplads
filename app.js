@@ -540,7 +540,12 @@ const extrasOf = (store, withArchived = false) => Object.values(store).filter((x
 const extraProj = () => PLADS.name;
 const nextExtraNr = (store) => Object.values(store).filter((x) => x.kind === "extra" && !x.deleted).reduce((n, x) => Math.max(n, Number(x.nr) || 0), 0) + 1;
 const canEditExtra = (x) => isBoss() || (x.by && normName(x.by) === normName(MY_NAME));
-const hoursOf = (x) => { const v = parseFloat(String(x.hours || "").replace(",", ".")); return isFinite(v) ? v : 0; };
+const hNum = (v) => { const n = parseFloat(String(v || "").replace(",", ".")); return isFinite(n) && n > 0 ? n : 0; };
+// En seddel kan have flere datoer med hver sine timer: første række i x.when/x.hours, resten i x.more
+const extraRows = (x) => [{ when: x.when || "", hours: x.hours || "" }, ...((x.more || []).filter(Boolean))];
+const extraMulti = (x) => (x.more || []).length > 0;
+const extraWhen = (x) => extraRows(x).map((r) => r.when).filter(Boolean).join(", ");
+const hoursOf = (x) => extraRows(x).reduce((a, r) => a + hNum(r.hours), 0);
 const fmtH = (h) => (Math.round(h * 100) / 100).toString().replace(".", ",");
 function extraCardHtml(store) {
   const xs = extrasOf(store);
@@ -549,7 +554,7 @@ function extraCardHtml(store) {
     ${lines || `<div class="matline muted">Ingen sedler – tryk for at oprette</div>`}${xs.length > 3 ? `<div class="matline muted">+ ${xs.length - 3} mere …</div>` : ""}</button>`;
 }
 function extraText(x) {
-  const parts = [`Ekstraarbejde nr. ${x.nr}${x.title ? " – " + x.title : ""}` + (x.when ? `\nDato/uge: ${x.when}` : "")];
+  const parts = [`Ekstraarbejde nr. ${x.nr}${x.title ? " – " + x.title : ""}` + (extraWhen(x) ? `\nDato/uge: ${extraWhen(x)}` : "")];
   if (x.desc) parts.push(`Beskrivelse:\n${x.desc.trim()}`);
   if (x.mats) parts.push(`Materialer:\n${x.mats.trim()}`);
   if (x.hours) parts.push(`Timer: ${x.hours}`);
@@ -565,7 +570,7 @@ async function viewExtras(m) {
     ${isBoss() ? `<div class="btnrow"><button class="btn" data-go="/ekstra/oversigt">📊 Oversigt (timer) 🔒</button></div>` : ""}
     <div class="list">${xs.map((x) => `<button class="row" data-go="/ekstra/${encodeURIComponent(x.id)}"><div class="main">
       <div class="name">Nr. ${esc(x.nr)} – ${esc(x.title || "(uden overskrift)")}</div>
-      <div class="sub">${esc(extraWho(x) || "?")}${x.when ? ` · ${esc(x.when)}` : ""}${x.hours ? ` · ${esc(x.hours)} t` : ""}${(x.photos || []).length ? ` · 📷 ${x.photos.length}` : ""}</div></div><span class="chev">›</span></button>`).join("") || `<p class="muted">Ingen sedler endnu.</p>`}</div>
+      <div class="sub">${esc(extraWho(x) || "?")}${extraWhen(x) ? ` · ${esc(extraWhen(x))}` : ""}${hoursOf(x) ? ` · ${esc(fmtH(hoursOf(x)))} t` : ""}${(x.photos || []).length ? ` · 📷 ${x.photos.length}` : ""}</div></div><span class="chev">›</span></button>`).join("") || `<p class="muted">Ingen sedler endnu.</p>`}</div>
     ${syncConfigured() ? `<p class="small muted" id="syncLine">${esc(syncStatusText())}</p>` : ""}`;
   $("#xNew").onclick = async () => {
     const st = await metaGet("materials", {}), d = new Date();
@@ -583,17 +588,22 @@ async function viewExtra(m, id) {
   x.photos = x.photos || [];
   const ed = canEditExtra(x), ro = ed ? "" : " readonly";
   setTop(`Ekstraarbejde nr. ${x.nr}`, x.by ? `Oprettet af ${x.by}` : "");
+  // Flere kan have været med: "Morten og Daniel" ⇄ valgte knapper + evt. andre navne
+  const whoNames = splitWho(extraWho(x)), choices = whoChoices(store);
+  const whoSel = new Set(whoNames.map(normName).filter((n) => choices.some((c) => normName(c) === n)));
+  const whoOther = whoNames.filter((n) => !choices.some((c) => normName(c) === normName(n)));
   m.innerHTML = `
     ${isBoss() ? `<label class="lbl" for="xNr">Nummer</label><input type="number" id="xNr" value="${esc(x.nr)}" inputmode="numeric">` : ""}
     <label class="lbl" for="xTitle">Overskrift</label><input type="text" id="xTitle" value="${esc(x.title)}" placeholder="Fx Ekstra stikkontakt i skur"${ro}>
-    <label class="lbl" for="xWhen">Dato eller uge</label>
-    <div class="matadd"><input type="text" id="xWhen" value="${esc(x.when)}" placeholder="Fx 24.11.2026 eller uge 48"${ro}>${ed ? `<button class="btn" id="xCal" aria-label="Vælg dato i kalender">📅</button>` : ""}</div>
+    <label class="lbl">Dato og timer</label>
+    <div id="xRows"></div>
+    ${ed ? `<div class="btnrow" style="margin-top:2px"><button class="btn small" id="xAddRow">＋ Tilføj dato</button></div>` : ""}
     <label class="lbl">Udført af</label>
-    <div class="chips" id="xWho">${whoChoices(store).map((n) => `<button class="chip ${normName(extraWho(x)) === normName(n) ? "on" : ""}" data-who="${esc(n)}"${ed ? "" : " disabled"}>${esc(n)}</button>`).join("")}<button class="chip ${extraWho(x) && !whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "on" : ""}" data-who=""${ed ? "" : " disabled"}>Andre</button></div>
-    <div id="xWhoOther" ${extraWho(x) && !whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : "hidden"}><input type="text" id="xWhoName" value="${esc(whoChoices(store).some((n) => normName(n) === normName(extraWho(x))) ? "" : extraWho(x))}" placeholder="Navn" autocomplete="off"${ro}></div>
+    <div class="chips" id="xWho">${whoChoices(store).map((n) => `<button class="chip ${whoSel.has(normName(n)) ? "on" : ""}" data-who="${esc(n)}"${ed ? "" : " disabled"}>${esc(n)}</button>`).join("")}<button class="chip ${whoOther.length ? "on" : ""}" data-who=""${ed ? "" : " disabled"}>Andre</button></div>
+    <div id="xWhoOther" ${whoOther.length ? "" : "hidden"}><input type="text" id="xWhoName" value="${esc(whoOther.join(", "))}" placeholder="Navn – flere adskilles med komma" autocomplete="off"${ro}></div>
+    ${ed ? `<div class="small muted">Tryk på alle, der har været med.</div>` : ""}
     <label class="lbl" for="xDesc">Beskrivelse – hvor og hvad er lavet</label><textarea id="xDesc" rows="5"${ro}>${esc(x.desc)}</textarea>
     <label class="lbl" for="xMats">Materialer (hvis brugt)</label><textarea id="xMats" rows="3" placeholder="Fx 1 stk. dobbelt stikkontakt, 10 m PVL 3G1,5"${ro}>${esc(x.mats)}</textarea>
-    <label class="lbl" for="xHours">Timer</label><button class="hval hbtn${parseH(x.hours) ? " has" : ""}" id="xHours"${ed ? "" : " disabled"}>${parseH(x.hours) ? hTxt(parseH(x.hours)) : (x.hours ? esc(x.hours) + " timer" : "Vælg timer")}</button>
     <label class="lbl">Billeder (${x.photos.length})</label>
     <div class="thumbs" id="xThumbs"></div>
     ${ed ? `<div class="btnrow"><button class="btn yellow" id="xAddPhoto">＋ Billede</button></div>
@@ -608,25 +618,50 @@ async function viewExtra(m, id) {
   let t = null;
   const save = () => { clearTimeout(t); return saveMat(x); };
   const soon = () => { clearTimeout(t); t = setTimeout(save, 700); };
+  const getRow = (i) => i ? x.more[i - 1] : { when: x.when || "", hours: x.hours || "" };
+  const setRow = (i, k, v) => { if (i) x.more[i - 1][k] = v; else x[k] = v; };
+  function rows() {
+    const rs = extraRows(x), tot = hoursOf(x);
+    $("#xRows").innerHTML = rs.map((r, i) => `<div class="xrow" data-i="${i}">
+      <input type="text" value="${esc(r.when)}" placeholder="${i ? "Dato eller uge" : "Fx 24.11.2026 eller uge 48"}"${ro}>
+      ${ed ? `<button class="btn xcal" aria-label="Vælg dato i kalender">📅</button>` : ""}
+      <button class="hval hbtn xh${hNum(r.hours) ? " has" : ""}"${ed ? "" : " disabled"}>${hNum(r.hours) ? hTxt(hNum(r.hours)) : (r.hours ? esc(r.hours) : "Timer")}</button>
+      ${ed && i ? `<button class="mdel" aria-label="Fjern datoen">✕</button>` : ""}</div>`).join("")
+      + (rs.length > 1 ? `<div class="xtot">I alt <b>${tot ? esc(tTxt(tot)) : "0 timer"}</b></div>` : "");
+    if (!ed) return;
+    $("#xRows").querySelectorAll(".xrow").forEach((el) => {
+      const i = Number(el.dataset.i);
+      el.querySelector("input").oninput = (e) => { setRow(i, "when", e.target.value); soon(); };
+      el.querySelector(".xcal").onclick = async () => {
+        const m_ = String(getRow(i).when || "").match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
+        const cur = m_ ? ymd(new Date(Number(m_[3].length === 2 ? "20" + m_[3] : m_[3]), Number(m_[2]) - 1, Number(m_[1]))) : "";
+        const v = await pickDate(cur, "Vælg dato"); if (v === null) return;
+        const d = v ? parseYmd(v) : null; setRow(i, "when", d ? `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` : ""); rows(); save();
+      };
+      el.querySelector(".xh").onclick = async () => {
+        const v = await pickHours(hNum(getRow(i).hours), "Timer" + (getRow(i).when ? " – " + getRow(i).when : ""), 100); if (v === null) return;
+        setRow(i, "hours", v ? fmtHr(v) : ""); rows(); soon();
+      };
+      const del = el.querySelector(".mdel"); if (del) del.onclick = () => { x.more.splice(i - 1, 1); rows(); save(); };
+    });
+  }
+  rows();
   if (ed) {
-    $("#xHours").onclick = async () => { const v = await pickHours(parseH(x.hours) || 0, "Timer på ekstraarbejdet"); if (v === null) return;
-      x.hours = v ? fmtHr(v) : ""; const b = $("#xHours"); b.textContent = v ? hTxt(v) : "Vælg timer"; b.classList.toggle("has", !!v); soon(); };
-    [["xTitle", "title"], ["xWhen", "when"], ["xDesc", "desc"], ["xMats", "mats"]].forEach(([el, k]) => { $("#" + el).oninput = (e) => { x[k] = e.target.value; soon(); }; });
+    [["xTitle", "title"], ["xDesc", "desc"], ["xMats", "mats"]].forEach(([el, k]) => { $("#" + el).oninput = (e) => { x[k] = e.target.value; soon(); }; });
   }
   if (ed) {
-    $("#xCal").onclick = async () => {
-      const m_ = String(x.when || "").match(/^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$/);
-      const cur = m_ ? ymd(new Date(Number(m_[3].length === 2 ? "20" + m_[3] : m_[3]), Number(m_[2]) - 1, Number(m_[1]))) : "";
-      const v = await pickDate(cur, "Vælg dato"); if (v === null) return;
-      const d = v ? parseYmd(v) : null; x.when = d ? `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}` : ""; $("#xWhen").value = x.when; save();
+    $("#xAddRow").onclick = () => { x.more = [...(x.more || []), { when: "", hours: "" }]; rows(); save(); const ins = m.querySelectorAll(".xrow input"); ins[ins.length - 1]?.focus(); };
+    const setWho = () => {
+      const picked = [...m.querySelectorAll("[data-who].on")].map((b) => b.dataset.who).filter(Boolean);
+      const others = $("#xWhoOther").hidden ? [] : splitWho($("#xWhoName").value);
+      x.who = joinWho([...picked, ...others]); soon();
     };
     m.querySelectorAll("[data-who]").forEach((b) => b.onclick = () => {
-      m.querySelectorAll("[data-who]").forEach((c) => c.classList.toggle("on", c === b));
-      const other = !b.dataset.who; $("#xWhoOther").hidden = !other;
-      if (other) { x.who = $("#xWhoName").value.trim(); $("#xWhoName").focus(); } else x.who = b.dataset.who;
-      soon();
+      b.classList.toggle("on"); haptic();
+      if (!b.dataset.who) { $("#xWhoOther").hidden = !b.classList.contains("on"); if (!$("#xWhoOther").hidden) $("#xWhoName").focus(); }
+      setWho();
     });
-    $("#xWhoName").oninput = (e) => { x.who = e.target.value.trim(); soon(); };
+    $("#xWhoName").oninput = setWho;
   }
   const nr = $("#xNr"); if (nr) nr.oninput = () => { const v = parseInt(nr.value); if (v > 0) { x.nr = v; setTop(`Ekstraarbejde nr. ${v}`, x.by ? `Oprettet af ${x.by}` : ""); soon(); } };
   const thumbs = async () => {
@@ -663,10 +698,21 @@ async function viewExtra(m, id) {
 const whoChoices = (store) => { const p = peopleOf(store).map((q) => q.name), order = ["Tommy", "Daniel", "Stephan", "Morten"]; return [...order.filter((n) => p.includes(n)), ...p.filter((n) => !order.includes(n))]; };
 // Udført af: eget felt (who); ældre sedler bruger den der oprettede
 const extraWho = (x) => (x.who !== undefined ? x.who : x.by) || "";
+const splitWho = (t) => String(t || "").split(/\s*(?:,|&|\+|\bog\b)\s*/i).map((n) => n.trim()).filter(Boolean);
+const joinWho = (ns) => { ns = [...new Set(ns)]; return ns.length > 1 ? ns.slice(0, -1).join(", ") + " og " + ns[ns.length - 1] : (ns[0] || ""); };
 // "28/11 – 2 timer – Tommy" (dele uden indhold udelades)
+const tTxt = (h) => `${fmtH(h)} ${h === 1 ? "time" : "timer"}`;
 function extraLine(x) {
   const h = hoursOf(x);
-  return [x.when || "", x.hours ? `${fmtH(h)} ${h === 1 ? "time" : "timer"}` : "", extraWho(x)].filter(Boolean).join(" – ");
+  if (!extraMulti(x)) return [x.when || "", h ? tTxt(h) : "", extraWho(x)].filter(Boolean).join(" – ");
+  return [extraRows(x).map((r) => [r.when, hNum(r.hours) ? fmtH(hNum(r.hours)) + " t" : ""].filter(Boolean).join(": ")).filter(Boolean).join(" · "), h ? "i alt " + tTxt(h) : "", extraWho(x)].filter(Boolean).join(" – ");
+}
+// Til PDF: én linje pr. dato, og til sidst i alt + udført af
+function extraLines(x) {
+  if (!extraMulti(x)) return [extraLine(x)];
+  const h = hoursOf(x);
+  return [...extraRows(x).map((r) => [r.when || "Uden dato", hNum(r.hours) ? tTxt(hNum(r.hours)) : ""].filter(Boolean).join(" – ")),
+    ["I alt " + tTxt(h), extraWho(x)].filter(Boolean).join(" – ")];
 }
 // Én A4-side pr. ekstraarbejde (til print/PDF)
 async function extraPagesHtml(xs) {
@@ -767,7 +813,7 @@ async function extraPdfBlob(xs) {
     const secs = [
       { label: "BESKRIVELSE AF ARBEJDET", text: x.desc, grow: imgs.length ? 1 : 2 },
       { label: "MATERIALER", text: x.mats, grow: 1 },
-      { label: "DATO, TIMER OG UDFØRT AF", text: extraLine(x), fixed: lineH, strong: true },
+      { label: "DATO, TIMER OG UDFØRT AF", lines: extraLines(x), fixed: extraLines(x).length > 1 ? 18 + extraLines(x).length * 15 : lineH, strong: true },
       ...(imgs.length ? [{ label: "BILLEDER", img: true, grow: 2 }] : []),
     ];
     const avail = y - (M + footH) - secs.length * (labelH + gap) - secs.filter((s) => s.fixed).reduce((a, s) => a + s.fixed, 0);
@@ -787,7 +833,8 @@ async function extraPdfBlob(xs) {
           ops.push(`q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${dx.toFixed(2)} ${dy.toFixed(2)} cm /${name} Do Q`);
         });
       } else if (s.strong) {
-        T(s.text || "", M + 10, y - h / 2 - 3.5, 10, true, "ink");
+        if (s.lines.length === 1) T(s.lines[0] || "", M + 10, y - h / 2 - 3.5, 10, true, "ink");
+        else s.lines.forEach((l, i) => T(l, M + 10, y - 9 - 10 - i * 15, 10, i === s.lines.length - 1, i === s.lines.length - 1 ? "ink" : "text"));
       } else {
         const txt = String(s.text || "").replace(/\r/g, "").replace(/\n{3,}/g, "\n\n").trim();
         let size = 9.5, lines;
@@ -867,7 +914,7 @@ async function viewExtraOverview(m) {
   m.innerHTML = `<div class="btnrow"><button class="btn small" id="xArchTog">${showArch ? "Skjul arkiverede" : "Vis også arkiverede"}</button><button class="btn small" id="xPickAll">Vælg alle</button></div>
     <div class="xtable"><table><thead><tr><th class="c">✓</th><th>Nr.</th><th>Overskrift</th><th>Dato/uge</th><th class="r">Timer</th><th>Af</th></tr></thead><tbody>
     ${xs.map((x) => `<tr class="${x.archived ? "arch" : ""}"><td class="c"><button class="xpick ${picked.has(x.id) ? "on" : ""}" data-xpick="${esc(x.id)}" aria-label="Vælg nr. ${esc(x.nr)}">${picked.has(x.id) ? "✓" : ""}</button></td>
-      <td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.nr)}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.title || "")}${x.archived ? ` <span class="badge">arkiveret</span>` : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.when || "")}</td><td class="r" data-go="/ekstra/${encodeURIComponent(x.id)}">${x.hours ? esc(fmtH(hoursOf(x))) : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWho(x))}</td></tr>`).join("")}
+      <td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.nr)}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(x.title || "")}${x.archived ? ` <span class="badge">arkiveret</span>` : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWhen(x))}</td><td class="r" data-go="/ekstra/${encodeURIComponent(x.id)}">${hoursOf(x) ? esc(fmtH(hoursOf(x))) : ""}</td><td data-go="/ekstra/${encodeURIComponent(x.id)}">${esc(extraWho(x))}</td></tr>`).join("")}
     </tbody><tfoot><tr><td></td><td></td><td><b>I alt</b></td><td></td><td class="r"><b>${fmtH(total)}</b></td><td></td></tr></tfoot></table></div>
     <div class="btnrow"><button class="btn primary" id="xPdf">🖨️ PDF af valgte (én A4 pr. seddel)</button></div>
     <div class="btnrow"><button class="btn" id="xPdfFile">Gem valgte som fil (HTML)</button><button class="btn" id="xArchSel">🗄️ Arkivér valgte</button></div>
@@ -876,7 +923,7 @@ async function viewExtraOverview(m) {
   $("#xCsv").onclick = async () => {
     const q = (v) => { v = String(v ?? ""); return /[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v; };
     const rows = [["Nr.", "Overskrift", "Dato/uge", "Timer", "Beskrivelse", "Materialer", "Oprettet af", "Oprettet", "Billeder", "Arkiveret"],
-      ...xs.map((x) => [x.nr, x.title, x.when, x.hours ? fmtH(hoursOf(x)) : "", x.desc, x.mats, extraWho(x), fmtDate(x.created), (x.photos || []).length, x.archived ? fmtDate(x.archivedAt) : ""]), [], ["", "I alt", "", fmtH(total)]];
+      ...xs.map((x) => [x.nr, x.title, extraWhen(x), hoursOf(x) ? fmtH(hoursOf(x)) : "", x.desc, x.mats, extraWho(x), fmtDate(x.created), (x.photos || []).length, x.archived ? fmtDate(x.archivedAt) : ""]), [], ["", "I alt", "", fmtH(total)]];
     await offerFile(new Blob(["﻿" + rows.map((r) => r.map(q).join(";")).join("\r\n")], { type: "text/csv;charset=utf-8" }), `Ekstraarbejde-SP2-${today()}.csv`, `Oversigt med ${xs.length} sedler og ${fmtH(total)} timer er klar.`);
   };
   const sel = () => xs.filter((x) => picked.has(x.id));
@@ -2705,9 +2752,9 @@ function viewHoursWeek(el, store, pid, name, other) {
   });
 }
 // Rullehjul med timer i halve timer (0–16)
-function pickHours(cur, title) {
+function pickHours(cur, title, max = 16) {
   return new Promise((done) => {
-    const vals = []; for (let v = 0; v <= 16; v += 0.5) vals.push(v);
+    const vals = []; for (let v = 0; v <= max; v += 0.5) vals.push(v);
     const IH = 52, ov = document.createElement("div");
     ov.className = "calov";
     ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
