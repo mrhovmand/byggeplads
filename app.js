@@ -1683,7 +1683,15 @@ async function viewMenu(m) {
   $("#mBackup").onclick = makeBackup;
   $("#mRestore").onclick = () => $("#mRestoreFile").click();
   $("#mRestoreFile").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) restoreBackup(f); };
-  $("#mUpd").onclick = async () => { const r = await navigator.serviceWorker?.getRegistration(); if (!r) return toast("Ikke tilgængelig her"); await r.update().catch(() => {}); setTimeout(() => toast(r.waiting ? "Ny version fundet" : "Du har den nyeste version"), 1500); };
+  $("#mUpd").onclick = async () => {
+    const r = await navigator.serviceWorker?.getRegistration(); if (!r) return toast("Ikke tilgængelig her");
+    $("#mUpd").textContent = "Søger …";
+    await r.update().catch(() => {});
+    // Vent til en ny version er hentet færdig (op til 15 sek.)
+    for (let i = 0; i < 30 && r.installing && !r.waiting; i++) await new Promise((ok) => setTimeout(ok, 500));
+    if (r.waiting) { await saveDraft(); toast("Opdaterer …"); window.__swUpdateRequested = true; r.waiting.postMessage("skipWaiting"); setTimeout(() => location.reload(), 3000); }
+    else { $("#mUpd").textContent = "Søg efter ny version"; toast("Du har den nyeste version"); }
+  };
 }
 
 /* ---------------- Offline: tegninger ---------------- */
@@ -2417,7 +2425,7 @@ async function initSW() {
   if (!("serviceWorker" in navigator)) return;
   let reloading = false, updateRequested = false;
   // Genindlæs kun når brugeren selv har trykket "Opdater nu" (ikke ved første installation)
-  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!updateRequested || reloading) return; reloading = true; location.reload(); });
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if (!(updateRequested || window.__swUpdateRequested) || reloading) return; reloading = true; location.reload(); });
   try {
     const reg = await navigator.serviceWorker.register("sw.js", { updateViaCache: "none" });
     const showUpdate = (w) => {
