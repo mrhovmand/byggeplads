@@ -1653,6 +1653,7 @@ async function viewMenu(m) {
       <button class="btn" data-go="/rapport">Rapport (print / PDF)</button>
       <button class="btn" data-go="/dalux">📦 Dalux-pakke (zip med billeder)</button>
       <button class="btn" id="mCsv">Eksportér CSV</button>
+      ${isBoss() ? `<button class="btn" id="mExtraPdf">📄 PDF med alle åbne ekstraarbejdssedler</button>` : ""}
     </div>
     <h2>Backup</h2>
     <div class="card small">${last ? `Sidste backup: <b>${fmtDate(last)}</b>` : "Der er ikke taget backup endnu."}<br>
@@ -1671,6 +1672,18 @@ async function viewMenu(m) {
   const ms = $("#mSync"); if (ms) ms.onclick = () => syncNow();
   const mn = $("#mName"); if (mn) mn.onclick = async () => { const v = prompt("Dit navn (vises ved dine registreringer og materialer)", MY_NAME); if (v !== null) { MY_NAME = v.trim(); await metaSet("myName", MY_NAME); render(); } };
   const ml = $("#mLogout"); if (ml) ml.onclick = async () => { if (await confirmBox("Afbryd deling på denne telefon? Dine registreringer bliver liggende her. Ændringer, der ikke er delt endnu, bliver først delt, når koden skrives igen.", "Afbryd deling")) { await syncLogout(); render(); } };
+  // Alle ekstraarbejdssedler, der ikke er afsluttet (arkiveret), samlet i én PDF
+  const mx = $("#mExtraPdf"); if (mx) mx.onclick = async () => {
+    const st = await metaGet("materials", {});
+    const xs = Object.values(st).filter((x) => x.kind === "extra" && !x.deleted && !x.archived)
+      .sort((a, b) => extraProj(a).localeCompare(extraProj(b), "da") || (Number(a.nr) || 0) - (Number(b.nr) || 0));
+    if (!xs.length) return toast("Der er ingen åbne ekstraarbejdssedler");
+    toast(`Laver PDF med ${xs.length} sedler …`);
+    const p = $("#print"); p.innerHTML = await extraPagesHtml(xs);
+    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+    const t = document.title; document.title = `Ekstraarbejde – åbne sedler ${today()}`;
+    window.print(); setTimeout(() => { document.title = t; }, 1500);
+  };
   $("#mCsv").onclick = exportCsv;
   $("#mBackup").onclick = makeBackup;
   $("#mRestore").onclick = () => $("#mRestoreFile").click();
