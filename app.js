@@ -603,7 +603,7 @@ async function viewExtra(m, id) {
     ${ed ? `<div class="btnrow"><button class="btn yellow" id="xAddPhoto">＋ Billede</button></div>
     <input type="file" id="xFile" accept="image/*" multiple hidden>
     <div id="xBusy" class="small" hidden><span class="spinner"></span> Komprimerer billede …</div>` : `<p class="small muted">Kun ${esc(x.by || "den der oprettede sedlen")} og Morten kan rette i den.</p>`}
-    <div class="btnrow" style="margin-top:16px"><button class="btn" id="xCopy">📋 Kopiér som tekst (til mail)</button></div>
+    <div class="btnrow" style="margin-top:16px"><button class="btn primary" id="xPdfOne">📄 Lav PDF</button></div>
     <div class="btnrow"><button class="btn primary" id="xDone">Færdig</button></div>
     ${isBoss() ? `<div class="btnrow"><button class="btn small" id="xArch">${x.archived ? "↩︎ Hent tilbage fra arkivet" : "🗄️ Arkivér (skjul for de andre)"}</button></div>
       <div class="btnrow"><button class="btn danger small" id="xDel">Slet sedlen</button></div>` : ""}
@@ -650,7 +650,14 @@ async function viewExtra(m, id) {
     $("#xAddPhoto").onclick = () => $("#xFile").click();
     $("#xFile").onchange = (e) => addPhotoFiles(e, "#xBusy", async (blob) => { const pid = uid(); await dbPut("photos", { id: pid, reg: "extra:" + x.id, blob, created: nowIso() }); x.photos.push(pid); await save(); await thumbs(); });
   }
-  $("#xCopy").onclick = async () => { const txt = extraText(x); try { await navigator.clipboard.writeText(txt); toast("Kopieret – sæt ind i en mail"); } catch { await dialog(txt, [{ label: "Luk", value: null }]); } };
+  // Én seddel som A4-PDF: telefonens udskriv-vindue → Del/Gem som PDF → mail
+  $("#xPdfOne").onclick = async () => {
+    await save(); toast("Laver PDF …");
+    const p = $("#print"); p.innerHTML = await extraPagesHtml([x]);
+    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
+    const t = document.title; document.title = `Ekstraarbejde nr ${x.nr} – ${extraProj(x)}`;
+    window.print(); setTimeout(() => { document.title = t; }, 1500);
+  };
   $("#xDone").onclick = async () => { await save(); location.replace("#/ekstra"); };
   const del = $("#xDel"); if (del) del.onclick = async () => { if (!(await confirmBox(`Slet ekstraarbejde nr. ${x.nr}?`, "Slet"))) return; x.deleted = true; await save(); location.replace("#/ekstra"); };
   const ar = $("#xArch"); if (ar) ar.onclick = async () => {
