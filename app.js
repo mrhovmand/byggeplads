@@ -648,10 +648,8 @@ async function viewExtra(m, id) {
   // Én seddel som A4-PDF: telefonens udskriv-vindue → Del/Gem som PDF → mail
   $("#xPdfOne").onclick = async () => {
     await save(); toast("Laver PDF …");
-    const p = $("#print"); p.innerHTML = await extraPagesHtml([x]);
-    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
-    const t = document.title; document.title = `Ekstraarbejde nr ${x.nr} – ${extraProj(x)}`;
-    window.print(); setTimeout(() => { document.title = t; }, 1500);
+    const blob = await extraPdfBlob([x]);
+    await offerFile(blob, `Ekstraarbejde nr ${x.nr} - ${extraProj(x)}.pdf`, `PDF af ekstraarbejde nr. ${x.nr} er klar.`);
   };
   $("#xDone").onclick = async () => { await save(); location.replace("#/ekstra"); };
   const del = $("#xDel"); if (del) del.onclick = async () => { if (!(await confirmBox(`Slet ekstraarbejde nr. ${x.nr}?`, "Slet"))) return; x.deleted = true; await save(); location.replace("#/ekstra"); };
@@ -690,6 +688,139 @@ async function extraPagesHtml(xs) {
     </section>`;
   }
   return h;
+}
+/* ---------------- Ekstraarbejde som rigtig PDF-fil ----------------
+   iPhone-hjemmeskærms-apps kan ikke åbne udskriv-vinduet, så vi bygger selv en A4-PDF
+   (Helvetica + JPEG-billeder) og tilbyder den via del-arket. */
+const PDF_W = 595.28, PDF_H = 841.89;
+const pdfMeasure = (() => { const c = document.createElement("canvas").getContext("2d"); return (t, size, bold) => { c.font = `${bold ? "bold " : ""}${size}px Helvetica, Arial, sans-serif`; return c.measureText(t).width; }; })();
+const PDF_MAP = { "–": 0x96, "—": 0x97, "€": 0x80, "‘": 0x91, "’": 0x92, "“": 0x93, "”": 0x94, "•": 0x95, "…": 0x85 };
+function pdfStr(t) {
+  let o = "";
+  for (const ch of String(t)) {
+    let c = PDF_MAP[ch] ?? ch.codePointAt(0);
+    if (c > 255 || (c < 32 && c !== 9)) c = 63;
+    if (c === 40 || c === 41 || c === 92) o += "\\" + ch;
+    else if (c < 128) o += String.fromCharCode(c);
+    else o += "\\" + c.toString(8).padStart(3, "0");
+  }
+  return "(" + o + ")";
+}
+function pdfWrap(text, size, maxW, bold) {
+  const out = [];
+  for (const para of String(text || "").replace(/\r/g, "").split("\n")) {
+    let line = "";
+    for (const w of para.split(/ +/)) {
+      const tryL = line ? line + " " + w : w;
+      if (pdfMeasure(tryL, size, bold) <= maxW) { line = tryL; continue; }
+      if (line) out.push(line);
+      line = w;
+      while (pdfMeasure(line, size, bold) > maxW && line.length > 1) { // meget lange ord brydes
+        let k = line.length; while (k > 1 && pdfMeasure(line.slice(0, k), size, bold) > maxW) k--;
+        out.push(line.slice(0, k)); line = line.slice(k);
+      }
+    }
+    out.push(line);
+  }
+  return out;
+}
+async function pdfJpeg(blob) {
+  try {
+    const bmp = await createImageBitmap(blob);
+    const s = Math.min(1, 1400 / Math.max(bmp.width, bmp.height));
+    const w = Math.max(1, Math.round(bmp.width * s)), h = Math.max(1, Math.round(bmp.height * s));
+    const cv = document.createElement("canvas"); cv.width = w; cv.height = h;
+    const g = cv.getContext("2d"); g.fillStyle = "#fff"; g.fillRect(0, 0, w, h); g.drawImage(bmp, 0, 0, w, h);
+    const jb = await new Promise((ok) => cv.toBlob(ok, "image/jpeg", 0.82));
+    return { w, h, bytes: new Uint8Array(await jb.arrayBuffer()) };
+  } catch (e) { return null; }
+}
+async function extraPdfBlob(xs) {
+  const M = 40, CW = PDF_W - 2 * M;
+  const pages = [], images = [];
+  const today_ = new Date().toLocaleDateString("da-DK");
+  for (const x of xs) {
+    const ops = [], imgs = [];
+    const T = (str, px, py, size, bold, gray) => ops.push(`BT ${gray ? "0.42 0.45 0.42 rg" : "0.1 0.12 0.1 rg"} /${bold ? "F2" : "F1"} ${size} Tf ${px.toFixed(2)} ${py.toFixed(2)} Td ${pdfStr(str)} Tj ET`);
+    const R = (rx, ry, rw, rh) => ops.push(`0.75 0.78 0.75 RG 0.8 w ${rx.toFixed(2)} ${ry.toFixed(2)} ${rw.toFixed(2)} ${rh.toFixed(2)} re S`);
+    const proj = extraProj(x);
+    let y = PDF_H - M; // y = toppen af næste element
+    // Hoved
+    T(proj, M, y - 12, 11, false, true);
+    T("Ekstraarbejde", M, y - 38, 24, true);
+    const nr = String(x.nr ?? ""), nw = Math.max(70, pdfMeasure(nr, 28, true) + 30);
+    ops.push(`0.07 0.63 0.31 RG 1.5 w ${(PDF_W - M - nw).toFixed(2)} ${(y - 48).toFixed(2)} ${nw.toFixed(2)} 48 re S`);
+    T("Nr.", PDF_W - M - nw + 8, y - 14, 9, false, true);
+    T(nr, PDF_W - M - nw / 2 - pdfMeasure(nr, 28, true) / 2, y - 40, 28, true);
+    y -= 66;
+    for (const l of pdfWrap(x.title || "Uden overskrift", 16, CW, true).slice(0, 2)) { T(l, M, y - 14, 16, true); y -= 20; }
+    y -= 8;
+    // Billeder
+    const pids = (x.photos || []).slice(0, 4);
+    for (const pid of pids) { const p = await getPhoto(pid); if (p) { const j = await pdfJpeg(p.blob); if (j) imgs.push(j); } }
+    // Felter: fast højde til linjen, resten fordeles som i HTML-udgaven
+    const footH = 24, lineH = 44, gap = 10, labelH = 14;
+    const secs = [
+      { label: "BESKRIVELSE AF ARBEJDET", text: x.desc, grow: imgs.length ? 1 : 2 },
+      { label: "MATERIALER", text: x.mats, grow: 1 },
+      { label: "DATO, TIMER OG UDFØRT AF", text: extraLine(x), fixed: lineH },
+      ...(imgs.length ? [{ label: "BILLEDER", img: true, grow: 2 }] : []),
+    ];
+    const avail = y - (M + footH) - secs.length * (labelH + gap) - secs.filter((s) => s.fixed).reduce((a, s) => a + s.fixed, 0);
+    const growSum = secs.reduce((a, s) => a + (s.grow || 0), 0);
+    for (const s of secs) {
+      const h = s.fixed || Math.max(40, (avail * s.grow) / growSum);
+      T(s.label, M, y - 9, 8, true, true); y -= labelH;
+      R(M, y - h, CW, h);
+      if (s.img) {
+        const n = imgs.length, cols = n === 1 ? 1 : 2, rows = n <= 2 ? 1 : 2, pad = 6;
+        const cw = (CW - pad * (cols + 1)) / cols, ch = (h - pad * (rows + 1)) / rows;
+        imgs.forEach((im, i) => {
+          const c = i % cols, r = Math.floor(i / cols), sc = Math.min(cw / im.w, ch / im.h);
+          const dw = im.w * sc, dh = im.h * sc;
+          const dx = M + pad + c * (cw + pad) + (cw - dw) / 2, dy = y - pad - r * (ch + pad) - (ch - dh) / 2 - dh;
+          const name = "Im" + (images.length + 1); images.push(im);
+          ops.push(`q ${dw.toFixed(2)} 0 0 ${dh.toFixed(2)} ${dx.toFixed(2)} ${dy.toFixed(2)} cm /${name} Do Q`);
+        });
+      } else {
+        let size = 11, lines;
+        for (;;) { lines = pdfWrap(s.text || "", size, CW - 16); if (lines.length * size * 1.3 <= h - 12 || size <= 7) break; size -= 0.5; }
+        const max = Math.floor((h - 12) / (size * 1.3));
+        lines.slice(0, max).forEach((l, i) => T(l, M + 8, y - 8 - size - i * size * 1.3, size));
+      }
+      y -= h + gap;
+    }
+    // Fod
+    const extra = (x.photos || []).length > 4 ? ` · ${x.photos.length - 4} billede(r) mere i appen` : "";
+    T(`${proj} · Ekstraarbejde nr. ${nr}`, M, M, 8, false, true);
+    const right = `Udskrevet ${today_}${extra}`; T(right, PDF_W - M - pdfMeasure(right, 8), M, 8, false, true);
+    pages.push({ ops, first: images.length - imgs.length, count: imgs.length });
+  }
+  // Saml filen
+  const enc = new TextEncoder(), chunks = [], offs = [];
+  let len = 0;
+  const put = (d) => { const b = typeof d === "string" ? Uint8Array.from(d, (c) => c.charCodeAt(0) & 255) : d; chunks.push(b); len += b.length; };
+  const obj = (n, body) => { offs[n] = len; put(`${n} 0 obj\n`); for (const b of [].concat(body)) put(b); put("\nendobj\n"); };
+  put("%PDF-1.4\n%\xE2\xE3\xCF\xD3\n");
+  const nP = pages.length, firstPage = 5, firstImg = firstPage + nP * 2;
+  obj(1, "<< /Type /Catalog /Pages 2 0 R >>");
+  obj(2, `<< /Type /Pages /Count ${nP} /Kids [${pages.map((_, i) => `${firstPage + i * 2} 0 R`).join(" ")}] >>`);
+  obj(3, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>");
+  obj(4, "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold /Encoding /WinAnsiEncoding >>");
+  pages.forEach((p, i) => {
+    const pn = firstPage + i * 2, cn = pn + 1;
+    const xo = Array.from({ length: p.count }, (_, k) => `/Im${p.first + k + 1} ${firstImg + p.first + k} 0 R`).join(" ");
+    obj(pn, `<< /Type /Page /Parent 2 0 R /MediaBox [0 0 ${PDF_W} ${PDF_H}] /Resources << /Font << /F1 3 0 R /F2 4 0 R >> /XObject << ${xo} >> >> /Contents ${cn} 0 R >>`);
+    const content = p.ops.join("\n");
+    obj(cn, [`<< /Length ${content.length} >>\nstream\n`, content, "\nendstream"]);
+  });
+  images.forEach((im, k) => obj(firstImg + k, [`<< /Type /XObject /Subtype /Image /Width ${im.w} /Height ${im.h} /ColorSpace /DeviceRGB /BitsPerComponent 8 /Filter /DCTDecode /Length ${im.bytes.length} >>\nstream\n`, im.bytes, "\nendstream"]));
+  const total = firstImg + images.length, xref = len;
+  put(`xref\n0 ${total}\n0000000000 65535 f \n`);
+  for (let n = 1; n < total; n++) put(String(offs[n]).padStart(10, "0") + " 00000 n \n");
+  put(`trailer\n<< /Size ${total} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF\n`);
+  void enc;
+  return new Blob(chunks, { type: "application/pdf" });
 }
 // Oversigt med egen kode (kun Morten)
 async function sha256hex(s) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)); return [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join(""); }
@@ -1674,10 +1805,8 @@ async function viewMenu(m) {
       .sort((a, b) => extraProj(a).localeCompare(extraProj(b), "da") || (Number(a.nr) || 0) - (Number(b.nr) || 0));
     if (!xs.length) return toast("Der er ingen åbne ekstraarbejdssedler");
     toast(`Laver PDF med ${xs.length} sedler …`);
-    const p = $("#print"); p.innerHTML = await extraPagesHtml(xs);
-    await Promise.all([...p.querySelectorAll("img")].map((i) => i.decode().catch(() => {})));
-    const t = document.title; document.title = `Ekstraarbejde – åbne sedler ${today()}`;
-    window.print(); setTimeout(() => { document.title = t; }, 1500);
+    const blob = await extraPdfBlob(xs);
+    await offerFile(blob, `Ekstraarbejde - aabne sedler ${today()}.pdf`, `PDF med ${xs.length} åbne ekstraarbejdssedler er klar.`);
   };
   $("#mCsv").onclick = exportCsv;
   $("#mBackup").onclick = makeBackup;
