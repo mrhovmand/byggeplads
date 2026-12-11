@@ -182,21 +182,26 @@ function ksProgress(b) {
   const rows = [];
   for (const p of KS_POINTS) {
     const rs = ksRegs(p.c, b);
-    if (p.per === "unit") rows.push({ p, label: `${p.c} ${p.n}`, have: new Set(rs.map((r) => r.unit).filter((id) => UNITS.get(id)?.real)).size, goal: units.length, unitTxt: "boliger" });
+    if (p.per === "unit") rows.push({ p, regs: rs, label: `${p.c} ${p.n}`, have: new Set(rs.map((r) => r.unit).filter((id) => UNITS.get(id)?.real)).size, goal: units.length, unitTxt: "boliger" });
     else if (p.per === "opg") for (const sub of p.sub || [null]) {
       // Antal pr. opgang tæller højst op til målet, så én opgang ikke kan "dække" en anden
       const have = ops.reduce((a, o) => a + Math.min(p.goal, ksRegs(p.c, b, sub).filter((r) => r.opg === o.id).length), 0);
-      rows.push({ p, label: sub ? `${p.c} Gennemføringer · ${sub}` : `${p.c} ${p.n}`, have, goal: p.goal * ops.length, unitTxt: ops.length > 1 ? `(${p.goal} pr. opgang)` : "" });
+      rows.push({ p, regs: ksRegs(p.c, b, sub), label: sub ? `${p.c} Gennemføringer · ${sub}` : `${p.c} ${p.n}`, have, goal: p.goal * ops.length, unitTxt: ops.length > 1 ? `(${p.goal} pr. opgang)` : "" });
     }
     else {
-      rows.push({ p, label: `${p.c} ${p.n}`, have: Math.min(rs.filter((r) => !isKld(UNITS.get(r.unit))).length, 99), goal: p.goal });
-      if (p.kld && ksKldBuildings().includes(b)) rows.push({ p, label: `${p.c} ${p.n} · kælder`, have: rs.filter((r) => isKld(UNITS.get(r.unit))).length, goal: p.kld, kld: true });
+      rows.push({ p, regs: rs.filter((r) => !isKld(UNITS.get(r.unit))), label: `${p.c} ${p.n}`, have: Math.min(rs.filter((r) => !isKld(UNITS.get(r.unit))).length, 99), goal: p.goal });
+      if (p.kld && ksKldBuildings().includes(b)) rows.push({ p, regs: rs.filter((r) => isKld(UNITS.get(r.unit))), label: `${p.c} ${p.n} · kælder`, have: rs.filter((r) => isKld(UNITS.get(r.unit))).length, goal: p.kld, kld: true });
     }
   }
   return rows;
 }
 const ksBarHtml = (row) => { const pct = row.goal ? Math.min(100, Math.round(100 * row.have / row.goal)) : 100, ok = row.have >= row.goal;
-  return `<div class="ksrow${ok ? " ok" : ""}"><div class="kslbl"><span>${esc(row.label)}</span><b>${ok ? "✓ " : ""}${row.have} af ${row.goal}${row.unitTxt ? " " + row.unitTxt : ""}</b></div><div class="ksbar"><i style="width:${pct}%"></i></div></div>`; };
+  const regs = [...(row.regs || [])].sort((a, b) => b.created.localeCompare(a.created));
+  const head = `<div class="kslbl"><span>${esc(row.label)}${regs.length ? ` <span class="kscnt">${regs.length} ›</span>` : ""}</span><b>${ok ? "✓ " : ""}${row.have} af ${row.goal}${row.unitTxt ? " " + row.unitTxt : ""}</b></div><div class="ksbar"><i style="width:${pct}%"></i></div>`;
+  if (!regs.length) return `<div class="ksrow${ok ? " ok" : ""}">${head}</div>`;
+  // Tryk på linjen: viser registreringerne, så en forkert hurtigt kan findes og rettes
+  return `<details class="ksrow${ok ? " ok" : ""}"><summary>${head}</summary><div class="ksregs">${regs.map((r) => { const u = UNITS.get(r.unit) || {};
+    return `<button class="ksreg" data-go="/d/${encodeURIComponent(r.id)}"><span><b>${esc(u.o || "")} · ${esc(u.real ? unitName(u) : u.n || "")}</b><br><span class="small muted">${esc(r.room || "Intet rum")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"} · ${esc(fmtWhen(r.created))}${r.by ? " · " + esc(r.by) : ""}</span></span><span class="chev">›</span></button>`; }).join("")}</div></details>`; };
 function ksCardHtml(b) {
   const rows = ksProgress(b), done = rows.filter((r) => r.have >= r.goal).length;
   return `<details class="card kscard"${done < rows.length ? "" : ""}><summary><b>Dalux KS · bygning ${esc(b)}</b><span class="small muted"> ${done} af ${rows.length} punkter nået</span></summary>${rows.map(ksBarHtml).join("")}

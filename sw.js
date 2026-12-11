@@ -4,7 +4,7 @@
  * Tegninger, der allerede er hentet fra den gamle app (/sp2/tegninger/), flyttes over i
  * cachen under den nye adresse, så de ikke skal hentes igen.
  */
-const VERSION = "0.9.13";
+const VERSION = "0.9.14";
 const SHELL_CACHE = "bp-app-" + VERSION;
 const DATA_CACHE = "bp-data";              // data.js og config.js: netværk først, ellers gemt kopi
 const DRAW_CACHE = "sp2-tegninger-v1";     // samme navn som i den gamle app, så hentede tegninger genbruges
