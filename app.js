@@ -164,9 +164,9 @@ async function setDalux(r, on) {
 const CHECKS = { devBox: "Afvigelse dåse", devPipe: "Afvigelse rør/udsparing", devOther: "Anden afvigelse" };
 /* ---------------- Dalux KS: kontrolplanen (SIF gruppen, Næstved) med mål til etape 2 ---------------- */
 const KS_POINTS = [
-  { c: "P2", n: "Opsætning", g: "Føringsveje", per: "bld", goal: 2, kld: 2, dalux: "Kontrol af korrekt opsætning og solid fastgørelse samt afstand mellem bæringer. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2." },
+  { c: "P2", n: "Opsætning – føringsveje", g: "Føringsveje", per: "bld", goal: 2, kld: 2, dalux: "Kontrol af korrekt opsætning og solid fastgørelse samt afstand mellem bæringer. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2." },
   { c: "P3", n: "Gennemføringer, brand/vand", g: "Føringsveje", per: "opg", goal: 2, sub: ["brand", "vand"], dalux: "Kontrol af brand- og vandtætte gennemføringer. 100 % visuel kontrol efter montering – foto: 2 brand og 2 vand pr. opgang." },
-  { c: "P5", n: "Kabelføringer", g: "Hoved-/gruppeledninger", per: "bld", goal: 2, kld: 2, dalux: "Synlige kabelføringer, fastgørelse, gennemføring og tilslutning. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2. Billeder af installationerne i boligerne efter kabeltræk lægges også her." },
+  { c: "P5", n: "Kabelføringer – i bolig", g: "Hoved-/gruppeledninger", per: "bld", goal: 2, kld: 2, dalux: "Synlige kabelføringer, fastgørelse, gennemføring og tilslutning. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2. Billeder af installationerne i boligerne efter kabeltræk lægges også her." },
   { c: "P10", n: "Udligningsforbindelser", g: "Udligningsforbindelser", per: "bld", goal: 1, dalux: "Kontrolmåling af hovedudligning og supplerende udligning efter montering – mål i appen: 1 pr. bygning." },
   { c: "S15", n: "Røgopluk", g: "Slutkontrol", per: "opg", goal: 1, dalux: "Funktionskontrol med installatørerklæring, test og afprøvning. Foto og dokument – mål i appen: 1 pr. opgang." },
 ];
