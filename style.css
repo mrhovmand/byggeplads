@@ -558,4 +558,25 @@ body{background:var(--bg);min-height:100vh}
 .check.ks.on{border-color:var(--accent);background:var(--accentbg);color:var(--accentdk)}
 .check.ks.on .box{border-color:var(--accent);background:var(--accent);color:#fff}
 .ksblock{margin-top:4px}
-@media (prefers-color-scheme: dark){.chips .chip.on{background:#173d28;border-color:#2f8f57;color:#bff0d2}}
+@media (prefers-color-scheme: dark){.kspick .chip.on,.chips .chip.on{background:#173d28;border-color:#2f8f57;color:#bff0d2}}
+/* Dalux KS */
+.kspick{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.kspick .chip.on{border-color:var(--accent);background:var(--accentbg);color:var(--accentdk)}
+.kspick .chip{min-height:38px;padding:6px 12px;font-size:14px}
+.kschips{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin:6px 0}
+.kschip{display:flex;align-items:center;gap:8px;text-align:left;min-height:50px;padding:8px 10px;border-radius:12px;border:1.5px solid var(--line);background:var(--card,#fff);color:inherit;font-size:14px}
+.kschip b{font-size:15px;min-width:30px}
+.kschip span{flex:1;min-width:0;line-height:1.2;font-size:13px}
+.kschip i{flex:none;font-style:normal;font-weight:800;color:#8a929c}
+.kschip.on{border-color:#9fd8b5;background:var(--accentbg)}
+.kschip.on i{color:var(--accentdk)}
+.kscard summary{cursor:pointer;list-style:none;margin-bottom:4px}
+.kscard summary::-webkit-details-marker{display:none}
+.ksrow{margin:9px 0}
+.kslbl{display:flex;justify-content:space-between;gap:8px;font-size:14px;margin-bottom:4px}
+.kslbl b{white-space:nowrap}
+.ksrow.ok .kslbl b{color:var(--accentdk)}
+.ksbar{height:7px;border-radius:4px;background:#e4e7e2;overflow:hidden}
+.ksbar i{display:block;height:100%;background:var(--accent);border-radius:4px}
+.ksdef{padding:10px 12px}
+@media (prefers-color-scheme: dark){.ksbar{background:#2a2f2b}.kschip.on{background:#173d28;border-color:#2f8f57}}
