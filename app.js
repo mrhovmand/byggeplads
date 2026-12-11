@@ -1139,6 +1139,8 @@ const DEFAULT_PEOPLE = ["Morten", "Tommy", "Daniel", "Stephan"];
 const normName = (s) => String(s || "").toLowerCase().normalize("NFKD").replace(/[̀-ͯ]/g, "").replace(/ph/g, "f").replace(/[^a-zæøå0-9]/g, "");
 const personId = (name) => "person:" + normName(name);
 const isBoss = () => !MY_NAME || normName(MY_NAME) === "morten";
+// Må se alle timer (kun læse – rette og godkende er stadig kun Morten)
+const canSeeAllHours = () => isBoss() || normName(MY_NAME) === "daniel";
 const canAddTo = (list) => list === SHARED || isBoss();
 const isTask = (x) => x.kind === "task";
 function peopleOf(store) {
@@ -2773,11 +2775,11 @@ async function viewHours(m, who) {
     m.innerHTML = `<div class="card"><b>Skriv dit navn først</b><div class="small muted">Timer gemmes på dit navn. Forbind med den fælles kode på forsiden.</div><div class="btnrow"><button class="btn primary" data-go="/">Til forsiden</button></div></div>`; return;
   }
   const people = peopleOf(store);
-  if (who && !isBoss()) who = null;
+  if (who && !canSeeAllHours()) who = null;
   if (who) return viewHoursWeek(m, store, who, people.find((p) => p.id === who)?.name || who.replace(/^person:/, ""), true);
   setTop("Timer", "", false, PLADS.short);
-  if (!isBoss()) hoursSeg = "mine"; // "Alle" er kun for Morten
-  let h = isBoss() ? `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle</button></div>` : "";
+  if (!canSeeAllHours()) hoursSeg = "mine"; // "Alle" er kun for Morten og Daniel
+  let h = canSeeAllHours() ? `<div class="seg"><button class="${hoursSeg === "mine" ? "on" : ""}" data-hseg="mine">Mine</button><button class="${hoursSeg === "alle" ? "on" : ""}" data-hseg="alle">Alle</button></div>` : "";
   if (hoursSeg === "alle") {
     const days = [...Array(7)].map((_, i) => ymd(addDays(hoursWeek, i)));
     const hs = Object.values(store).filter(isHours);
@@ -2792,7 +2794,7 @@ async function viewHours(m, who) {
     }
     h += `<div class="hrow hfoot"><span>I alt</span>${days.map(() => "<span></span>").join("")}<span class="hs">${fmtHr(tot) || "0"}</span></div></div>
       <p class="small muted">✓ = ugen er godkendt. Tryk på et navn for at se ugen${isBoss() ? ", rette og godkende" : ""}.</p>
-      ${isBoss() ? `<div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>` : ""}`;
+      ${canSeeAllHours() ? `<div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>` : ""}`;
     m.innerHTML = h; bindSeg(m); bindWeekBar(() => viewHours(m));
     const cv = $("#hCsv"); if (cv) cv.onclick = () => hoursCsv(store, names);
     return;
