@@ -151,7 +151,7 @@ function normReg(r) {
 }
 const isDev = (r) => r.devBox || r.devPipe || r.devOther;
 // Dalux-markering: gemmer et "fingeraftryk" af indholdet, så vi kan se om registreringen er ændret bagefter
-const regSig = (r) => JSON.stringify([r.types, r.typeOther, r.room, !!r.devBox, r.devBoxNote, !!r.devPipe, r.devPipeNote, !!r.devOther, r.devOtherNote, r.photos].concat(r.ks ? [true, r.ksNote || "", r.ksp || ""] : []));
+const regSig = (r) => JSON.stringify([r.types, r.typeOther, r.room, !!r.devBox, r.devBoxNote, !!r.devPipe, r.devPipeNote, !!r.devOther, r.devOtherNote, r.photos].concat(r.ks ? [true, r.ksNote || "", r.ksp || "", r.kss || ""] : []));
 const daluxState = (r) => !r.dalux ? "new" : r.dalux.sig === regSig(r) ? "done" : "changed";
 const daluxBadge = (r) => { const st = daluxState(r); return st === "done" ? `<span class="badge b-dlx">✓ I Dalux</span>` : st === "changed" ? `<span class="badge b-dlxc">⚠ Ændret efter Dalux</span>` : ""; };
 async function setDalux(r, on) {
@@ -165,16 +165,17 @@ const CHECKS = { devBox: "Afvigelse dåse", devPipe: "Afvigelse rør/udsparing",
 /* ---------------- Dalux KS: kontrolplanen (SIF gruppen, Næstved) med mål til etape 2 ---------------- */
 const KS_POINTS = [
   { c: "P2", n: "Opsætning", g: "Føringsveje", per: "bld", goal: 2, kld: 2, dalux: "Kontrol af korrekt opsætning og solid fastgørelse samt afstand mellem bæringer. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2." },
-  { c: "P3", n: "Gennemføringer, brand/vand", g: "Føringsveje", per: "unit", goal: 1, dalux: "Kontrol af brand- og vandtætte gennemføringer. 100 % efter montering – mål i appen: 1 pr. bolig." },
+  { c: "P3", n: "Gennemføringer, brand/vand", g: "Føringsveje", per: "opg", goal: 2, sub: ["brand", "vand"], dalux: "Kontrol af brand- og vandtætte gennemføringer. 100 % visuel kontrol efter montering – foto: 2 brand og 2 vand pr. opgang." },
   { c: "P5", n: "Kabelføringer", g: "Hoved-/gruppeledninger", per: "bld", goal: 2, kld: 2, dalux: "Synlige kabelføringer, fastgørelse, gennemføring og tilslutning. 2 pr. bygning og 10 fordelt på kældrene i F1, F2, F3, J1 og J2. Billeder af installationerne i boligerne efter kabeltræk lægges også her." },
   { c: "P10", n: "Udligningsforbindelser", g: "Udligningsforbindelser", per: "bld", goal: 1, dalux: "Kontrolmåling af hovedudligning og supplerende udligning efter montering – mål i appen: 1 pr. bygning." },
   { c: "S15", n: "Røgopluk", g: "Slutkontrol", per: "opg", goal: 1, dalux: "Funktionskontrol med installatørerklæring, test og afprøvning. Foto og dokument – mål i appen: 1 pr. opgang." },
 ];
 const KS = Object.fromEntries(KS_POINTS.map((p) => [p.c, p]));
-const ksName = (c) => KS[c] ? `${c} ${KS[c].n}` : "Dalux KS";
+const ksName = (c, sub) => KS[c] ? `${c} ${sub ? `Gennemføring, ${sub}` : KS[c].n}` : "Dalux KS";
+const ksKey = (r) => r.ksp + (r.kss ? ":" + r.kss : "");
 const isKld = (u) => !u.real && u.f[0] === "Kælder";
 const ksKldBuildings = () => BUILDINGS.filter((b) => [...OPG.values()].some((o) => o.b === b && plansFor(o.id, "Kælder").length));
-const ksRegs = (c, b) => [...REGS.values()].filter((r) => r.ks && r.ksp === c && (!b || (UNITS.get(r.unit) || {}).b === b));
+const ksRegs = (c, b, sub) => [...REGS.values()].filter((r) => r.ks && r.ksp === c && (!sub || r.kss === sub) && (!b || (UNITS.get(r.unit) || {}).b === b));
 // Fremdrift for én bygning: én linje pr. punkt (+ kælder-linje for P2/P5)
 function ksProgress(b) {
   const ops = [...OPG.values()].filter((o) => o.b === b), units = ops.flatMap((o) => o.units).filter((u) => u.real);
@@ -182,7 +183,11 @@ function ksProgress(b) {
   for (const p of KS_POINTS) {
     const rs = ksRegs(p.c, b);
     if (p.per === "unit") rows.push({ p, label: `${p.c} ${p.n}`, have: new Set(rs.map((r) => r.unit).filter((id) => UNITS.get(id)?.real)).size, goal: units.length, unitTxt: "boliger" });
-    else if (p.per === "opg") rows.push({ p, label: `${p.c} ${p.n}`, have: new Set(rs.map((r) => r.opg)).size, goal: ops.length, unitTxt: ops.length === 1 ? "opgang" : "opgange" });
+    else if (p.per === "opg") for (const sub of p.sub || [null]) {
+      // Antal pr. opgang tæller højst op til målet, så én opgang ikke kan "dække" en anden
+      const have = ops.reduce((a, o) => a + Math.min(p.goal, ksRegs(p.c, b, sub).filter((r) => r.opg === o.id).length), 0);
+      rows.push({ p, label: sub ? `${p.c} Gennemføringer · ${sub}` : `${p.c} ${p.n}`, have, goal: p.goal * ops.length, unitTxt: ops.length > 1 ? `(${p.goal} pr. opgang)` : "" });
+    }
     else {
       rows.push({ p, label: `${p.c} ${p.n}`, have: Math.min(rs.filter((r) => !isKld(UNITS.get(r.unit))).length, 99), goal: p.goal });
       if (p.kld && ksKldBuildings().includes(b)) rows.push({ p, label: `${p.c} ${p.n} · kælder`, have: rs.filter((r) => isKld(UNITS.get(r.unit))).length, goal: p.kld, kld: true });
@@ -546,7 +551,7 @@ async function buildDalux(opgs, inclDone, progress) {
         let anyDev = false;
         for (const bl of blocks) if (r[bl.k]) {
           anyDev = true;
-          bl.lines.push(`${bl.k === "ks" && r.ksp ? `[${ksName(r.ksp)}] ` : ""}${sentence(r.room || "Bolig").replace(/\.$/, "")}: ${sentence(r[bl.nk]) || sentence(`${typeLabel(r)} – ${bl.k === "ks" ? "kvalitetssikring" : "afvigelse"}`)}`);
+          bl.lines.push(`${bl.k === "ks" && r.ksp ? `[${ksName(r.ksp, r.kss)}] ` : ""}${sentence(r.room || "Bolig").replace(/\.$/, "")}: ${sentence(r[bl.nk]) || sentence(`${typeLabel(r)} – ${bl.k === "ks" ? "kvalitetssikring" : "afvigelse"}`)}`);
           bl.pics.push(...names);
         }
         if (!anyDev) docPics.push(...names.map((n) => `${n} (${r.room || "bolig"} – ${typeLabel(r)})`));
@@ -1582,17 +1587,17 @@ async function viewUnit(m, unitId) {
       <div class="btnrow"><button class="btn primary small" id="uSave">Gem navn</button><button class="btn small" id="uReset">Brug forslag (${esc(u.n)})</button></div></div></div>`;
   }
   if (u.f.includes("Tag")) h += tagNoteHtml(u.o);
-  h += `<h2>Dalux KS</h2><div class="kschips">${KS_POINTS.map((p) => { const n = regs.filter((r) => r.ks && r.ksp === p.c).length;
-    return `<button class="kschip${n ? " on" : ""}" data-ksnew="${p.c}"><b>${p.c}</b><span>${esc(p.n)}</span><i>${n ? `✓ ${n}` : "＋"}</i></button>`; }).join("")}</div>
+  h += `<h2>Dalux KS</h2><div class="kschips">${KS_POINTS.flatMap((p) => (p.sub || [null]).map((sub) => { const n = regs.filter((r) => r.ks && r.ksp === p.c && (!sub || r.kss === sub)).length;
+    return `<button class="kschip${n ? " on" : ""}" data-ksnew="${p.c}${sub ? ":" + sub : ""}"><b>${p.c}</b><span>${esc(sub ? "Gennemføring, " + sub : p.n)}</span><i>${n ? `✓ ${n}` : "＋"}</i></button>`; })).join("")}</div>
     <div class="small muted">Tryk på et punkt for at tage KS-billeder til Dalux her.</div>`;
   h += `<h2>Registreringer (${regs.length})</h2>`;
   if (!regs.length) h += `<p class="muted">Ingen registreringer endnu.</p>`;
   h += `<div class="list">`;
   regs.forEach((r, i) => {
     h += `<button class="row" data-go="/d/${encodeURIComponent(r.id)}"><div class="main">
-      <div class="name">Registrering ${i + 1} · ${esc(r.ks && r.ksp && !r.types.length ? ksName(r.ksp) : typeLabel(r))}</div>
+      <div class="name">Registrering ${i + 1} · ${esc(r.ks && r.ksp && !r.types.length ? ksName(r.ksp, r.kss) : typeLabel(r))}</div>
       <div class="sub">${esc(r.room || "Intet rum angivet")} · ${r.photos.length} billede${r.photos.length === 1 ? "" : "r"}${r.by ? ` · ${esc(r.by)}` : ""}</div>
-      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${r.ks ? `<span class="badge b-fixed">KS ${esc(r.ksp || "")}</span>` : ""}${r.fixed ? `<span class="badge b-fixed">✓ Udbedret</span>` : ""}${daluxBadge(r)}</div>
+      <div>${r.devBox ? `<span class="badge b-afv">Afv. dåse</span>` : ""}${r.devPipe ? `<span class="badge b-afv">Afv. rør/udsp.</span>` : ""}${r.devOther ? `<span class="badge b-afv">Anden afv.</span>` : ""}${r.ks ? `<span class="badge b-fixed">KS ${esc(r.ksp || "")}${r.kss ? " " + esc(r.kss) : ""}</span>` : ""}${r.fixed ? `<span class="badge b-fixed">✓ Udbedret</span>` : ""}${daluxBadge(r)}</div>
       </div><span class="chev">›</span></button>`;
   });
   h += `</div>`;
@@ -1666,7 +1671,7 @@ async function viewReg(m, idOrNew, unitArg) {
   if (idOrNew === "new") {
     if (!UNITS.has(unitArg)) return go("/");
     if (!draft || draft.unit !== unitArg || draft.saved || ksPreset) draft = blankReg(unitArg);
-    if (ksPreset) { draft.ks = true; draft.ksp = ksPreset; ksPreset = null; }
+    if (ksPreset) { const [c, sub] = ksPreset.split(":"); draft.ks = true; draft.ksp = c; draft.kss = sub || ""; ksPreset = null; }
   } else {
     const r = REGS.get(idOrNew);
     if (!r) { m.innerHTML = `<div class="card">Registreringen findes ikke (måske slettet).</div>`; return; }
@@ -1680,7 +1685,8 @@ async function viewReg(m, idOrNew, unitArg) {
   // KS-tilstand: KS-registreringer uden afvigelse/type viser kun KS, rum og billeder (resten bag en knap)
   const ksMode = !!r.ks && !isDev(r) && !r.types.length;
   const ksBlock = `<div class="devblock ksblock">${checkHtml("ks", "", !!r.ks)}
-      <div class="kspick" id="ksPick" ${r.ks ? "" : "hidden"}>${KS_POINTS.map((p) => `<button class="chip ${r.ksp === p.c ? "on" : ""}" data-ksp="${p.c}">${p.c} ${esc(p.n)}</button>`).join("")}</div>
+      <div class="kspick" id="ksPick" ${r.ks ? "" : "hidden"}>${KS_POINTS.flatMap((p) => (p.sub || [null]).map((sub) => { const k = p.c + (sub ? ":" + sub : "");
+        return `<button class="chip ${ksKey(r) === k ? "on" : ""}" data-ksp="${k}">${p.c} ${esc(sub ? "Gennemføring, " + sub : p.n)}</button>`; })).join("")}</div>
       <textarea id="fKsNote" placeholder="Kort tekst til Dalux (valgfri) – fx hvad billederne viser">${esc(r.ksNote || "")}</textarea></div>`;
   m.innerHTML = `
     ${dst !== "new" ? `<button class="dlxbar ${dst}" id="bDalux">${dst === "done" ? `✓ Oprettet i Dalux ${fmtWhen(r.dalux.at)}${r.dalux.by ? " af " + esc(r.dalux.by) : ""}` : `⚠ Ændret efter den blev oprettet i Dalux – ret manglen dér`}<span class="small"> · tryk for at ændre</span></button>` : ""}
@@ -1738,8 +1744,8 @@ async function viewReg(m, idOrNew, unitArg) {
   $("#fOtherNote").oninput = (e) => { r.devOtherNote = e.target.value; saveSoon(); };
   $("#fKsNote").oninput = (e) => { r.ksNote = e.target.value; saveSoon(); };
   m.querySelectorAll("[data-ksp]").forEach((b) => b.onclick = () => {
-    r.ksp = r.ksp === b.dataset.ksp ? "" : b.dataset.ksp; haptic();
-    m.querySelectorAll("[data-ksp]").forEach((x) => x.classList.toggle("on", x.dataset.ksp === r.ksp)); saveSoon();
+    const [c, sub] = ksKey(r) === b.dataset.ksp ? ["", ""] : b.dataset.ksp.split(":"); r.ksp = c; r.kss = sub || ""; haptic();
+    m.querySelectorAll("[data-ksp]").forEach((x) => x.classList.toggle("on", x.dataset.ksp === ksKey(r))); saveSoon();
   });
   const bd = $("#bDalux"); if (bd) bd.onclick = async () => {
     const v = await dialog(daluxState(r) === "changed" ? "Registreringen er ændret, efter den blev oprettet i Dalux." : "Registreringen er markeret som oprettet i Dalux.",
