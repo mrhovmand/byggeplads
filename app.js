@@ -2753,7 +2753,7 @@ const weekOk = (store, pid, mon) => { const x = store[okId(pid, mon)]; return x 
 // Påmindelse i appen: mangler der timer på hverdage i den forløbne/igangværende uge?
 function hoursMissing(store, pid) {
   const now = new Date(), today = ymd(now), wd = (now.getDay() + 6) % 7; // 0 = mandag
-  const check = (mon, uptoIdx) => { const miss = []; for (let i = 0; i <= Math.min(uptoIdx, 4); i++) { const d = ymd(addDays(mon, i)); if (d > today) break; const x = store[hoursId(pid, d)]; if (!x || x.deleted || !x.h) miss.push(i); } return miss; };
+  const check = (mon, uptoIdx) => { const miss = []; for (let i = 0; i <= Math.min(uptoIdx, 4); i++) { const d = ymd(addDays(mon, i)); if (d > today) break; const x = store[hoursId(pid, d)]; if (!x || x.deleted || (!x.h && !x.off)) miss.push(i); } return miss; };
   const thisMon = mondayOf(now), lastMon = addDays(thisMon, -7);
   if (wd <= 1 && !weekOk(store, pid, lastMon)) { const m = check(lastMon, 4); if (m.length) return { mon: lastMon, days: m }; }
   if (wd >= 4) { const m = check(thisMon, 4); if (m.length) return { mon: thisMon, days: m }; }
@@ -2788,12 +2788,12 @@ async function viewHours(m, who) {
     h += weekBar() + `<div class="htable"><div class="hrow hhead"><span>Navn</span>${HDAYS.map((d) => `<span>${d.slice(0, 2)}</span>`).join("")}<span>Ialt</span></div>`;
     let tot = 0;
     for (const [pid, name] of names) {
-      const v = days.map((d) => store[hoursId(pid, d)]).map((x) => x && !x.deleted ? x.h || 0 : 0), sum = v.reduce((a, b) => a + b, 0); tot += sum;
+      const xs = days.map((d) => store[hoursId(pid, d)]).map((x) => x && !x.deleted ? x : null), v = xs.map((x) => x ? x.h || 0 : 0), sum = v.reduce((a, b) => a + b, 0); tot += sum;
       const ok = weekOk(store, pid, hoursWeek);
-      h += `<button class="hrow${ok ? " ok" : ""}" data-go="/timer/${encodeURIComponent(pid)}"><span class="hn">${ok ? "✓ " : ""}${esc(name)}</span>${v.map((n) => `<span>${fmtHr(n)}</span>`).join("")}<span class="hs">${fmtHr(sum) || "0"}</span></button>`;
+      h += `<button class="hrow${ok ? " ok" : ""}" data-go="/timer/${encodeURIComponent(pid)}"><span class="hn">${ok ? "✓ " : ""}${esc(name)}</span>${xs.map((x, i) => x && x.off ? `<span class="hoff">${x.off === "syg" ? "S" : "F"}</span>` : `<span>${fmtHr(v[i])}</span>`).join("")}<span class="hs">${fmtHr(sum) || "0"}</span></button>`;
     }
     h += `<div class="hrow hfoot"><span>I alt</span>${days.map(() => "<span></span>").join("")}<span class="hs">${fmtHr(tot) || "0"}</span></div></div>
-      <p class="small muted">✓ = ugen er godkendt. Tryk på et navn for at se ugen${isBoss() ? ", rette og godkende" : ""}.</p>
+      <p class="small muted">S = syg · F = fri. ✓ = ugen er godkendt. Tryk på et navn for at se ugen${isBoss() ? ", rette og godkende" : ""}.</p>
       ${canSeeAllHours() ? `<div class="btnrow"><button class="btn" id="hCsv">⬇︎ Hent måned som regneark (CSV)</button></div>` : ""}`;
     m.innerHTML = h; bindSeg(m); bindWeekBar(() => viewHours(m));
     const cv = $("#hCsv"); if (cv) cv.onclick = () => hoursCsv(store, names);
@@ -2803,6 +2803,7 @@ async function viewHours(m, who) {
   viewHoursWeek($("#hWeek"), store, personId(MY_NAME), MY_NAME, false);
 }
 function bindSeg(m) { m.querySelectorAll("[data-hseg]").forEach((b) => b.onclick = () => { hoursSeg = b.dataset.hseg; viewHours(m); }); }
+const dayTxt = (x) => x && x.off ? OFF_TXT[x.off] : hTxt(x ? x.h : 0);
 function viewHoursWeek(el, store, pid, name, other) {
   if (other) setTop(name, "Timer", true, "Timer › Alle");
   const days = [...Array(7)].map((_, i) => addDays(hoursWeek, i)), today = ymd(new Date());
@@ -2814,7 +2815,7 @@ function viewHoursWeek(el, store, pid, name, other) {
     + `<div class="hdays">${days.map((d, i) => { const x = get(d), k = ymd(d);
       return `<button class="hday${i > 4 ? " we" : ""}${k === today ? " today" : ""}" data-d="${k}" data-lbl="${HDAYS_L[i]} ${d.getDate()}. ${MON_S[d.getMonth()]}"${canEdit ? "" : " disabled"}>
         <span class="hdl"><b>${HDAYS_L[i]}</b><span>${d.getDate()}. ${MON_S[d.getMonth()]}</span></span>
-        <span class="hval${x ? " has" : ""}">${hTxt(x ? x.h : 0)}</span></button>`; }).join("")}</div>
+        <span class="hval${x ? " has" : ""}${x && x.off ? " off" : ""}">${dayTxt(x)}</span></button>`; }).join("")}</div>
     <div class="hsum">Uge ${isoWeek(hoursWeek)} i alt: <b id="hSum">${fmtHr(sum()) || "0"}</b> timer</div>
     ${isBoss() ? `<div class="btnrow"><button class="btn ${ok ? "" : "primary"}" id="hOk">${ok ? "Fjern godkendelse" : `✓ Godkend uge ${isoWeek(hoursWeek)}`}</button></div>` : ""}`;
   const redraw = () => other ? viewHours($("#main"), pid) : viewHoursWeek(el, store, pid, name, false);
@@ -2826,22 +2827,25 @@ function viewHoursWeek(el, store, pid, name, other) {
   el.querySelectorAll(".hday").forEach((btn) => btn.onclick = async () => {
     if (!canEdit) return;
     const k = btn.dataset.d, id = hoursId(pid, k), old = store[id];
-    const v = await pickHours(old && !old.deleted ? old.h : 0, btn.dataset.lbl);
+    const v = await pickHours(old && !old.deleted ? (old.off || old.h) : 0, btn.dataset.lbl, 16, true);
     if (v === null) return;
-    const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: v, by: MY_NAME || "", updated: nowIso(), deleted: !v };
+    const offV = OFF_TXT[v] ? v : "";
+    const x = { ...(old || { id, kind: "hours", person: pid, name, date: k, created: nowIso() }), h: offV ? 0 : v, off: offV, by: MY_NAME || "", updated: nowIso(), deleted: !v };
     store[id] = x; await saveMat(x);
-    const hv = btn.querySelector(".hval"); hv.textContent = hTxt(v); hv.classList.toggle("has", !!v);
+    const hv = btn.querySelector(".hval"); hv.textContent = dayTxt(x); hv.classList.toggle("has", !!v); hv.classList.toggle("off", !!offV);
     $("#hSum").textContent = fmtHr(sum()) || "0";
   });
 }
 // Rullehjul med timer i halve timer (0–16)
-function pickHours(cur, title, max = 16) {
+// off = true: "Syg" og "Fri" øverst på hjulet (kun på timesedlen)
+const OFF_TXT = { syg: "Syg", fri: "Fri" };
+function pickHours(cur, title, max = 16, off = false) {
   return new Promise((done) => {
-    const vals = []; for (let v = 0; v <= max; v += 0.5) vals.push(v);
+    const vals = off ? ["syg", "fri"] : []; for (let v = 0; v <= max; v += 0.5) vals.push(v);
     const IH = 52, ov = document.createElement("div");
     ov.className = "calov";
     ov.innerHTML = `<div class="calbox hpick" role="dialog" aria-label="Vælg timer"><div class="caltitle">${esc(title)}</div>
-      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem" data-v="${v}">${hTxt(v)}</div>`).join("")}</div></div>
+      <div class="wheel"><div class="wsel" aria-hidden="true"></div><div class="wlist" tabindex="0">${vals.map((v) => `<div class="witem${OFF_TXT[v] ? " woff" : ""}" data-v="${v}">${OFF_TXT[v] || hTxt(v)}</div>`).join("")}</div></div>
       <div class="small muted" style="text-align:center">Rul og tryk OK · 0 sletter dagen</div>
       <div class="btnrow"><button class="btn" data-x="no">Annullér</button><button class="btn primary" data-x="ok">OK</button></div></div>`;
     document.body.appendChild(ov);
@@ -2849,7 +2853,7 @@ function pickHours(cur, title, max = 16) {
     const idx = () => Math.max(0, Math.min(vals.length - 1, Math.round(list.scrollTop / IH)));
     let last = -1;
     const mark = () => { const i = idx(); if (i === last) return; if (last >= 0) haptic(); last = i; list.querySelectorAll(".witem").forEach((e, j) => e.classList.toggle("on", j === i)); };
-    requestAnimationFrame(() => { list.scrollTop = Math.max(0, vals.indexOf(Number(cur) || 0)) * IH || (cur ? 0 : vals.indexOf(7.5) * IH); mark(); });
+    requestAnimationFrame(() => { const ci = OFF_TXT[cur] ? vals.indexOf(cur) : vals.indexOf(Number(cur) || 0); list.scrollTop = (cur && ci >= 0 ? ci : vals.indexOf(7.5)) * IH; mark(); });
     list.onscroll = mark;
     list.querySelectorAll(".witem").forEach((e, j) => e.onclick = () => list.scrollTo({ top: j * IH, behavior: "smooth" }));
     const close = (v) => { ov.remove(); done(v); };
@@ -2860,7 +2864,7 @@ function hoursCsv(store, names) {
   const y = hoursWeek.getFullYear(), mo = hoursWeek.getMonth(), pre = `${y}-${String(mo + 1).padStart(2, "0")}`;
   const rows = [["Navn", "Dato", "Uge", "Timer"]];
   const hs = Object.values(store).filter((x) => isHours(x) && x.date.startsWith(pre)).sort((a, b) => (names.get(a.person) || "").localeCompare(names.get(b.person) || "", "da") || a.date.localeCompare(b.date));
-  for (const x of hs) { const [yy, mm, dd] = x.date.split("-").map(Number); rows.push([names.get(x.person) || x.name, `${dd}-${mm}-${yy}`, isoWeek(new Date(yy, mm - 1, dd)), String(x.h).replace(".", ",")]); }
+  for (const x of hs) { const [yy, mm, dd] = x.date.split("-").map(Number); rows.push([names.get(x.person) || x.name, `${dd}-${mm}-${yy}`, isoWeek(new Date(yy, mm - 1, dd)), x.off ? OFF_TXT[x.off] : String(x.h).replace(".", ",")]); }
   const csv = "\ufeff" + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(";")).join("\r\n");
   const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob([csv], { type: "text/csv" }));
   a.download = `Timer ${PLADS.short} ${pre}.csv`; a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 2000);
